@@ -334,6 +334,13 @@ function renderInstallRow(dictionary, record) {
   const details = el('div');
   details.append(el('strong', '', dictionary.label));
   details.append(el('small', '', dictionary.entries.toLocaleString('fr-FR') + ' entrées · archive ' + formatBytes(dictionary.archiveBytes) + ' · SQLite ' + formatBytes(dictionary.sqliteBytes)));
+  if (dictionary.downloadUrl) {
+    const download = el('a', 'pocket-link', 'Télécharger l’archive vérifiée');
+    download.href = dictionary.downloadUrl;
+    download.target = '_blank';
+    download.rel = 'noopener noreferrer';
+    details.append(download);
+  }
   details.append(el('small', '', record ? (record.modified ? 'Disponible · modifié localement' : 'Disponible') + ' • ' + formatBytes(record.bytes) : (partialInstallations.has(dictionary.id) ? 'Installation interrompue · reprenable' : 'Non installé')));
   const button = el('button', record ? 'pocket-secondary' : 'pocket-primary', record ? 'Ouvrir' : (partialInstallations.has(dictionary.id) ? 'Reprendre' : 'Installer'));
   button.type = 'button';
@@ -383,7 +390,7 @@ async function installSelectedFile(file, dictionaryId) {
   const expectedSourceBytes = compressed ? dictionary.archiveBytes : dictionary.sqliteBytes;
   const expectedSourceSha = compressed ? dictionary.archiveSha256 : dictionary.sqliteSha256;
   if (file.size !== expectedSourceBytes) throw new Error('Taille du fichier non conforme au manifeste : ' + file.size + ' octets.');
-  const fileName = 'climat-dict-' + dictionaryId + '.sqlite';
+  const fileName = 'climat-v5-ios-preview-dict-' + dictionaryId + '.sqlite';
   const root = await getRoot();
   let existing = null, resumeBytes = 0;
   try {
