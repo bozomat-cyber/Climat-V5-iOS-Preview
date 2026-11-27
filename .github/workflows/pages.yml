@@ -10,6 +10,9 @@ on:
       - 'public/**'
       - 'src/**'
       - '.github/workflows/pages.yml'
+concurrency:
+  group: climat-v5-ios-preview-pages
+  cancel-in-progress: true
 permissions:
   contents: write
 jobs:
