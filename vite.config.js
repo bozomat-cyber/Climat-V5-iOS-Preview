@@ -63,7 +63,6 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       input: {
-        index: resolve(dirname(fileURLToPath(import.meta.url)), 'index.html'),
         pocket: resolve(dirname(fileURLToPath(import.meta.url)), 'pocket.html')
       }
     }
