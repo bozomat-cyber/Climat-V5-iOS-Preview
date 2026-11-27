@@ -34,13 +34,13 @@ function fingerprintServiceWorkerCache() {
       const manifest = readFileSync(resolve(outputDir, 'precache-manifest.json'));
       const workerPath = resolve(outputDir, 'sw.js');
       const worker = readFileSync(workerPath, 'utf8');
-      const normalizedWorker = worker.replace(/const CACHE_NAME = ['\"]climat-v5-[^'\"]+['\"];?/, "const CACHE_NAME = 'climat-v5';");
-      if (normalizedWorker === worker && !/const CACHE_NAME = ['\"]climat-v5['\"];?/.test(worker)) {
+      const normalizedWorker = worker.replace(/const CACHE_NAME = ['\"]climat-v5-ios-pocket-[^'\"]+['\"];?/, "const CACHE_NAME = 'climat-v5-ios-pocket';");
+      if (normalizedWorker === worker && !/const CACHE_NAME = ['\"]climat-v5-ios-pocket['\"];?/.test(worker)) {
         throw new Error('The expected CliMat service-worker cache declaration was not found.');
       }
       const version = createHash('sha256').update(manifest).update(normalizedWorker).digest('hex').slice(0, 12);
-      const declaration = `const CACHE_NAME = 'climat-v5-${version}';`;
-      const updated = worker.replace(/const CACHE_NAME = ['\"]climat-v5(?:-[^'\"]+)?['\"];?/, declaration);
+      const declaration = `const CACHE_NAME = 'climat-v5-ios-pocket-${version}';`;
+      const updated = worker.replace(/const CACHE_NAME = ['\"]climat-v5-ios-pocket(?:-[^'\"]+)?['\"];?/, declaration);
       if (updated === worker && !worker.includes(declaration)) {
         throw new Error('The service-worker cache version could not be updated.');
       }
