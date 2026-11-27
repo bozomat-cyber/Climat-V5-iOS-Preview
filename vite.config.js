@@ -57,7 +57,7 @@ export default defineConfig({
     __CLIMAT_BUILD_DATE__: JSON.stringify(new Date().toISOString())
   },
   build: {
-    outDir: '../v5',
+    outDir: 'dist',
     emptyOutDir: true,
     assetsDir: 'assets',
     sourcemap: false,
