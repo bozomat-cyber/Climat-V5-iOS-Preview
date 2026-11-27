@@ -538,6 +538,13 @@ async function init() {
   try {
     const base = import.meta.env.BASE_URL || './';
     await navigator.serviceWorker?.register(new URL('sw.js', new URL(base, location.href)), { scope: base, updateViaCache: 'none' });
+    // The first navigation happens before the new worker can add COOP/COEP headers.
+    // Reload once after it controls this page so SQLite WASM can use the isolated context.
+    if (!crossOriginIsolated && navigator.serviceWorker && sessionStorage.getItem('climat-v5-ios-isolation-reload') !== '1') {
+      sessionStorage.setItem('climat-v5-ios-isolation-reload', '1');
+      if (navigator.serviceWorker.controller) location.reload();
+      else navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    }
   } catch (error) { console.warn('Service worker non disponible', error); }
   if (!crossOriginIsolated) $('#global-search-hint').textContent = 'Le navigateur n’a pas activé les fonctionnalités SQLite isolées requises.';
 }
