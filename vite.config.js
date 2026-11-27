@@ -57,12 +57,13 @@ export default defineConfig({
     __CLIMAT_BUILD_DATE__: JSON.stringify(new Date().toISOString())
   },
   build: {
-    outDir: 'dist',
+    outDir: '../v5',
     emptyOutDir: true,
     assetsDir: 'assets',
     sourcemap: false,
     rollupOptions: {
       input: {
+        index: resolve(dirname(fileURLToPath(import.meta.url)), 'index.html'),
         pocket: resolve(dirname(fileURLToPath(import.meta.url)), 'pocket.html')
       }
     }
