@@ -33,6 +33,9 @@ jobs:
           node --check src/multibase/sqlite-adapters.js
       - name: Build static application
         run: npm run build
+      - name: Verify namespaced iOS cache
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; import assert from 'node:assert/strict'; const sw=fs.readFileSync('dist/sw.js','utf8'); assert.match(sw,/const CACHE_PREFIX = 'climat-v5-ios-pocket-'/); assert.match(sw,/const CACHE_NAME = 'climat-v5-ios-pocket-[a-f0-9]{12}'/)"
       - name: Prepare Pages root
         run: |
           set -euo pipefail
