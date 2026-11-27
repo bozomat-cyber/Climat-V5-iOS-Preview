@@ -1,0 +1,46 @@
+{
+  "name": "climat-v5-pwa",
+  "version": "5.0.0-preview.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test:wasm-distribution": "node scripts/test_wasm_distribution.mjs",
+    "test:opfs-recovery": "node scripts/test_staged_recovery.mjs",
+    "preview": "vite preview --host 0.0.0.0",
+    "test:schema": "python3 scripts/verify_j505_schema.py",
+    "test:schema-v5-official": "python3 scripts/verify_v5_database.py",
+    "test:entry-navigation": "node scripts/test_entry_navigation.mjs",
+    "test:entry-presentation": "node scripts/test_entry_presentation.mjs",
+    "test:home-navigation": "node scripts/test_home_navigation.mjs",
+    "test:import-expectations": "node scripts/test_import_expectations.mjs",
+    "test:zstd-streaming": "node scripts/test_zstd_streaming.mjs",
+    "test:netlify-output": "node scripts/test_netlify_v5_output.mjs",
+    "test:zstd-pump": "node scripts/test_zstd_pump.mjs",
+    "test:opfs-sync-write": "node scripts/test_opfs_sync_write.mjs",
+    "test:sqlite-header": "node scripts/test_sqlite_header.mjs",
+    "test:preflight": "npm run test:indexeddb-safe-open && npm run test:zstd-pump && npm run test:opfs-sync-write && npm run test:sqlite-header && npm run test:integrity-check && npm run test:import-expectations && npm run test:search-relations && npm run test:entry-presentation && npm run test:browse-navigation && npm run test:entry-layout && npm run test:pathologies && npm run test:interface-refonte && npm run test:multibase-catalog && npm run test:multibase-ui",
+    "test:real-v5-data": "python3 scripts/test_real_v5_presentation.py",
+    "test:real-v5-readability": "python3 scripts/test_real_v5_readability.py",
+    "test:integrity-check": "node scripts/test_integrity_check.mjs",
+    "test:search-relations": "node scripts/test_search_relations.mjs",
+    "test:browse-navigation": "node scripts/test_browse_navigation.mjs",
+    "test:entry-layout": "node scripts/test_entry_layout.mjs",
+    "test:real-v5-browse": "python3 scripts/test_real_v5_browse.py",
+    "test:pathologies": "node scripts/test_pathology_documents.mjs",
+    "test:interface-refonte": "node scripts/test_interface_refonte.mjs",
+    "test:activation-wasm": "node scripts/test_activation_wasm.mjs",
+    "test:indexeddb-safe-open": "node scripts/test_indexeddb_safe_open.mjs",
+    "test:multibase-catalog": "node --test src/multibase/catalog.test.mjs src/multibase/sqlite-adapters.test.mjs",
+    "test:multibase-ui": "node scripts/test_multibase_ui.mjs",
+    "test:multibase-build": "node scripts/test_multibase_build.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
+    "zstd-stream": "1.2.0"
+  },
+  "devDependencies": {
+    "vite": "8.3.5"
+  }
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#E9E5DA">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="CliMat V5">
+  <link rel="manifest" href="./pocket.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <title>CliMat V5 — Dictionnaire de poche</title>
+</head>
+<body class="pocket-body">
+  <header class="pocket-topbar">
+    <button id="back-button" class="pocket-icon" type="button" aria-label="Retour" hidden>‹</button>
+    <a href="./pocket.html" class="pocket-brand" aria-label="Accueil CliMat V5"><img src="./icon.svg" width="38" height="38" alt=""><span>CliMat <b>V5</b></span></a>
+    <button id="manage-button" class="pocket-icon" type="button" aria-label="Gérer les dictionnaires">⚙</button>
+  </header>
+  <main class="pocket-main">
+    <section id="home-screen">
+      <p class="pocket-eyebrow">DICTIONNAIRE DE POCHE</p>
+      <h1>Vos dictionnaires, sur cet appareil.</h1>
+      <label class="pocket-search"><span aria-hidden="true">⌕</span><input id="global-search" type="search" placeholder="Rechercher dans les dictionnaires installés" autocomplete="off"></label>
+      <p id="global-search-hint" class="pocket-muted">Installez un dictionnaire pour commencer la consultation hors ligne.</p>
+      <div id="global-results" class="pocket-results"></div>
+      <div class="pocket-section-head"><h2>Les neuf dictionnaires</h2><button id="manage-link" class="pocket-text-button" type="button">Installation</button></div>
+      <div id="dictionary-grid" class="dictionary-grid"></div>
+      <p class="pocket-storage-note">Les données restent sur cet appareil. Le stockage d’une application web peut être supprimé par iOS ou lors de l’effacement des données de Safari. Gardez une sauvegarde de vos fichiers originaux.</p>
+    </section>
+
+    <section id="dictionary-screen" hidden>
+      <div class="pocket-page-heading"><div><p class="pocket-eyebrow">DICTIONNAIRE</p><h1 id="dictionary-title"></h1><p id="dictionary-summary" class="pocket-muted"></p></div></div>
+      <label class="pocket-search"><span aria-hidden="true">⌕</span><input id="dictionary-search" type="search" placeholder="Rechercher dans ce dictionnaire" autocomplete="off"></label>
+      <p id="dictionary-message" class="pocket-muted" role="status"></p>
+      <div id="dictionary-results" class="pocket-results"></div>
+      <button id="more-results" class="pocket-secondary" type="button" hidden>Afficher plus</button>
+    </section>
+
+    <section id="entry-screen" hidden>
+      <div class="entry-head"><div><p id="entry-dictionary" class="pocket-eyebrow"></p><h1 id="entry-title"></h1></div><button id="edit-entry" class="pocket-secondary" type="button">Modifier</button></div>
+      <div id="entry-content"></div>
+      <div class="entry-actions" id="edit-actions" hidden><button id="cancel-edit" class="pocket-secondary" type="button">Annuler</button><button id="save-edit" class="pocket-primary" type="button">Enregistrer</button></div>
+      <details id="sources-details" class="pocket-panel"><summary>Sources</summary><div id="entry-sources" class="source-list"></div></details>
+      <section class="pocket-panel relation-panel"><h2>Relations sortantes</h2><div id="outgoing-relations"></div></section>
+      <section class="pocket-panel relation-panel"><h2>Relations entrantes</h2><div id="incoming-relations"></div></section>
+      <p id="pathology-notice" class="medical-note" hidden>Les interprétations symboliques sont des éléments documentaires et des pistes de réflexion. Elles ne sont pas scientifiquement validées comme causes médicales et ne remplacent pas un avis ou un traitement médical.</p>
+      <p id="entry-message" class="pocket-message" role="status"></p>
+    </section>
+
+    <section id="manage-screen" hidden>
+      <p class="pocket-eyebrow">GESTION LOCALE</p><h1>Installer les dictionnaires</h1>
+      <p class="pocket-muted">Choisissez le fichier SQLite ou l’archive .sqlite.zst d’un dictionnaire depuis Fichiers. L’archive est décompressée progressivement dans OPFS et vérifiée avant ouverture. Les fichiers sont privés : ouvrez d’abord leur Release GitHub en étant connecté, puis enregistrez l’asset dans Fichiers.</p>
+      <div id="storage-estimate" class="pocket-panel"></div>
+      <div id="install-list" class="install-list"></div>
+      <progress id="install-progress" max="100" hidden></progress>
+      <p id="install-message" class="pocket-message" role="status"></p>
+      <input id="dictionary-file" type="file" accept=".sqlite,.db,.zst,application/octet-stream" hidden>
+      <p class="pocket-small">Les originaux gelés ne sont jamais modifiés. Une nouvelle version ne remplace pas un fichier déjà installé. Les corrections restent dans la SQLite locale du dictionnaire.</p>
+    </section>
+  </main>
+  <footer class="pocket-footer"><span id="version-label">Version candidate en cours de vérification</span><span id="offline-label">Stockage local prêt</span></footer>
+  <script type="module" src="./src/multibase/pocket.js"></script>
+</body>
+</html>

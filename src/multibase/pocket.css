@@ -1,0 +1,78 @@
+:root{font-family:"DM Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#292c28;background:#e9e5da;font-synthesis:none;font-optical-sizing:auto}
+*{box-sizing:border-box}
+body.pocket-body{margin:0;min-height:100vh;background:#e9e5da;padding-bottom:calc(66px + env(safe-area-inset-bottom))}
+button,input,textarea{font:inherit}
+button{cursor:pointer}
+.pocket-topbar{height:64px;display:flex;align-items:center;justify-content:space-between;padding:8px max(16px,env(safe-area-inset-left)) 8px max(16px,env(safe-area-inset-right));position:sticky;top:0;z-index:5;background:rgba(233,229,218,.96);border-bottom:1px solid #d6d1c4}
+.pocket-brand{display:flex;align-items:center;gap:9px;text-decoration:none;color:inherit;font-weight:700;font-size:20px}
+.pocket-brand img{border-radius:10px}
+.pocket-brand b{font-weight:500;color:#72776d}
+.pocket-icon{border:0;background:transparent;color:#3e4941;font-size:29px;line-height:1;width:42px;height:42px;border-radius:14px}
+.pocket-icon:active{background:#d9d7cc}
+.pocket-main{max-width:880px;padding:26px 18px 42px;margin:0 auto}
+h1,h2,h3,p{margin-top:0}
+h1{font-family:"Playfair Display",Georgia,serif;font-size:clamp(30px,7vw,44px);line-height:1.13;letter-spacing:-.02em;margin-bottom:20px}
+h2{font-family:"Playfair Display",Georgia,serif;font-size:22px}
+.pocket-eyebrow{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#6e756b;margin:0 0 8px}
+.pocket-muted{color:#687067;font-size:14px;line-height:1.5}
+.pocket-search{display:flex;gap:10px;align-items:center;background:#fffdf8;border:1px solid #d8d4c9;border-radius:17px;padding:0 16px;min-height:54px;box-shadow:0 3px 12px rgba(45,50,40,.05);margin:18px 0 12px}
+.pocket-search span{font-size:25px;color:#687067}
+.pocket-search input{border:0;outline:0;background:transparent;min-width:0;width:100%;font-size:16px;color:#292c28;padding:14px 0}
+.pocket-section-head{display:flex;align-items:center;justify-content:space-between;margin:30px 0 14px}
+.pocket-section-head h2{margin:0}
+.pocket-text-button{border:0;background:transparent;color:#526752;font-weight:700;padding:8px}
+.dictionary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.dictionary-card{border:1px solid #d4d1c6;border-radius:16px;background:#f8f6ef;padding:14px;text-align:left;color:inherit;min-height:110px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 3px 10px rgba(40,45,35,.04)}
+.dictionary-card:active,.pocket-result:active{transform:scale(.99);background:#efede4}
+.dictionary-card strong{font-size:15px;line-height:1.3}
+.card-meta{font-size:12px;color:#757c72;margin-top:8px}
+.card-state{display:inline-flex;align-self:flex-start;margin-top:11px;background:#e7e7dc;color:#677062;font-size:11px;border-radius:99px;padding:4px 8px}
+.card-state.available{background:#e0eee3;color:#3d6950}
+.card-install{color:#536650;font-weight:700}
+.pocket-storage-note,.pocket-small{font-size:12px;line-height:1.5;color:#71766e;margin:22px 0 0}
+.pocket-page-heading{margin:12px 0 12px}
+.pocket-page-heading h1{margin-bottom:6px}
+.pocket-results{display:grid;gap:8px}
+.pocket-result{width:100%;text-align:left;color:inherit;background:#fffdf8;border:1px solid #dedbd1;border-radius:13px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pocket-result-main{min-width:0}
+.pocket-result strong{display:block;overflow-wrap:anywhere}
+.pocket-result small{display:block;color:#747a70;font-size:12px;margin-top:4px}
+.result-arrow{font-size:22px;color:#7a8277}
+.pocket-secondary,.pocket-primary{border-radius:12px;padding:10px 14px;border:1px solid #c7c8bb;background:#f6f4ed;color:#394238;font-weight:600}
+.pocket-primary{background:#435b48;color:white;border-color:#435b48}
+.pocket-secondary{background:#f8f6ef}
+.pocket-panel{background:#f8f6ef;border:1px solid #d8d5ca;border-radius:16px;padding:15px;margin:14px 0}
+.pocket-panel summary{font-weight:700;cursor:pointer}
+.entry-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:16px 0 20px}
+.entry-head h1{margin:0}
+.entry-head .pocket-secondary{flex:none}
+.field-card{background:#f8f6ef;border:1px solid #d8d5ca;border-radius:15px;margin:10px 0;overflow:hidden}
+.field-card summary{padding:13px 15px;font-weight:700;cursor:pointer}
+.field-content{padding:0 15px 15px;line-height:1.6;font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.field-content ul,.field-content ol{padding-left:22px}
+.field-content p:last-child{margin-bottom:0}
+.field-absence{color:#83877f;font-style:italic}
+.edit-field{display:block;width:100%;min-height:115px;resize:vertical;border:1px solid #c8c9be;border-radius:10px;padding:10px;background:#fffdf8;line-height:1.5}
+.edit-title{width:100%;font:inherit;font-family:"Playfair Display",Georgia,serif;font-weight:700;font-size:clamp(28px,6vw,42px);border:1px solid #c8c9be;border-radius:10px;padding:7px 9px}
+.entry-actions{display:flex;justify-content:flex-end;gap:9px;margin:14px 0}
+.source-list{display:grid;gap:10px;margin-top:12px}
+.source-item{border-top:1px solid #e0ddd3;padding-top:10px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.source-item:first-child{border-top:0;padding-top:0}
+.source-item a{color:#405f49}
+.relation-panel h2{font-size:19px;margin:0 0 12px}
+.relation-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;background:#fffdf8;border:1px solid #e0ddd3;border-radius:12px;padding:11px 12px;margin:7px 0;color:inherit}
+.relation-row:disabled{opacity:.6}
+.relation-note{color:#737a70;font-size:12px}
+.medical-note{background:#fff3d7;border:1px solid #e8d4a3;border-radius:14px;padding:12px 14px;color:#5d5136;font-size:12px;line-height:1.55}
+.pocket-message{min-height:22px;color:#59685a;font-size:13px}
+.pocket-message.error{color:#8b3d35}
+.install-list{display:grid;gap:10px}
+.install-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;background:#f8f6ef;border:1px solid #d8d5ca;border-radius:14px;padding:13px}
+.install-row strong{display:block;line-height:1.35}
+.install-row small{display:block;color:#70776f;font-size:12px;margin-top:5px}
+.install-row button{min-width:82px}
+progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-color:#526d56}
+#storage-estimate{font-size:14px;line-height:1.55}
+.pocket-footer{position:fixed;bottom:0;left:0;right:0;min-height:calc(48px + env(safe-area-inset-bottom));padding:10px max(16px,env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-right));display:flex;justify-content:space-between;gap:8px;background:rgba(233,229,218,.97);border-top:1px solid #d6d1c4;color:#697068;font-size:11px;z-index:4}
+.pocket-footer span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(min-width:620px){.dictionary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.pocket-main{padding-top:38px}.dictionary-card{min-height:128px}}

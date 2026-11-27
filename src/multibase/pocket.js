@@ -1,0 +1,544 @@
+import './pocket.css';
+import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes } from './catalog.js';
+import { OpfsSyncWriter } from '../opfs-sync-writer.js';
+import { pumpZstdFile } from '../zstd-file-pump.js';
+import { createSQLiteHeaderValidator } from '../sqlite-header.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+
+const $ = (selector) => document.querySelector(selector);
+const screens = ['home-screen', 'dictionary-screen', 'entry-screen', 'manage-screen'];
+const worker = new Worker(new URL('./multibase.worker.js', import.meta.url), { type: 'module', name: 'climat-multibase' });
+let sequence = 0;
+const pending = new Map();
+let installTarget = null;
+let installed = [];
+let partialInstallations = new Set();
+let currentDictionary = null;
+let currentEntry = null;
+let currentFields = [];
+let editMode = false;
+let pageOffset = 0;
+let hasMore = false;
+let routeStack = [];
+let globalTimer;
+let dictionaryTimer;
+const PAGE_SIZE = 40;
+
+function rpc(type, payload = {}) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, type, payload });
+  });
+}
+worker.addEventListener('message', (event) => {
+  const message = event.data || {};
+  const item = pending.get(message.id);
+  if (!item) return;
+  pending.delete(message.id);
+  if (message.error) item.reject(Object.assign(new Error(message.error), { name: message.errorName || 'Error' }));
+  else item.resolve(message.result);
+});
+worker.addEventListener('error', (event) => {
+  for (const item of pending.values()) item.reject(new Error(event.message || 'Worker multibase arrêté.'));
+  pending.clear();
+});
+
+function labelFor(id) { return DICTIONARIES.find((d) => d.id === id)?.label || id; }
+function showScreen(screenId) {
+  for (const id of screens) $('#' + id).hidden = id !== screenId;
+  $('#back-button').hidden = screenId === 'home-screen' && !currentEntry;
+}
+function statusMessage(node, text, error = false) {
+  node.textContent = text || '';
+  node.classList.toggle('error', Boolean(error));
+}
+function pushRoute() {
+  const view = screens.find((id) => !$('#' + id).hidden) || 'home-screen';
+  routeStack.push({
+    view, dictionaryId: currentDictionary?.id || null, entryId: currentEntry?.id || null,
+    globalTerm: $('#global-search').value, dictionaryTerm: $('#dictionary-search').value, offset: pageOffset
+  });
+  history.pushState({ pocket: true, depth: routeStack.length }, '', location.href);
+}
+async function restorePrevious() {
+  const previous = routeStack.pop();
+  if (!previous) { showScreen('home-screen'); return; }
+  currentEntry = null; editMode = false;
+  if (previous.view === 'entry-screen' && previous.dictionaryId && previous.entryId) {
+    currentDictionary = DICTIONARIES.find((d) => d.id === previous.dictionaryId) || null;
+    showScreen('entry-screen');
+    await loadEntry(previous.dictionaryId, previous.entryId, false);
+  } else if (previous.view === 'dictionary-screen' && previous.dictionaryId) {
+    currentDictionary = DICTIONARIES.find((d) => d.id === previous.dictionaryId) || null;
+    $('#dictionary-search').value = previous.dictionaryTerm || '';
+    pageOffset = previous.offset || 0;
+    showScreen('dictionary-screen');
+    await searchDictionaryPage(false);
+  } else if (previous.view === 'manage-screen') {
+    showScreen('manage-screen');
+  } else {
+    $('#global-search').value = previous.globalTerm || '';
+    currentDictionary = null;
+    currentEntry = null;
+    showScreen('home-screen');
+    if ($('#global-search').value) await searchGlobal(false);
+  }
+}
+function back() {
+  if (history.state?.pocket && routeStack.length) history.back();
+  else void restorePrevious();
+}
+window.addEventListener('popstate', () => { void restorePrevious(); });
+$('#back-button').addEventListener('click', back);
+$('#manage-button').addEventListener('click', () => { pushRoute(); showManage(); });
+$('#manage-link').addEventListener('click', () => { pushRoute(); showManage(); });
+
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+function formatValue(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join('\n');
+  return JSON.stringify(value, null, 2);
+}
+function resultButton(row, onClick) {
+  const button = el('button', 'pocket-result');
+  const main = el('span', 'pocket-result-main');
+  main.append(el('strong', '', row.title || '(intitulé absent)'));
+  main.append(el('small', '', row.dictionaryName || labelFor(row.dictionaryCode)));
+  button.append(main, el('span', 'result-arrow', '›'));
+  button.addEventListener('click', onClick);
+  return button;
+}
+function renderDictionaryCards() {
+  const grid = $('#dictionary-grid');
+  grid.replaceChildren();
+  for (const dictionary of DICTIONARIES) {
+    const record = installed.find((item) => item.id === dictionary.id);
+    const button = el('button', 'dictionary-card');
+    button.type = 'button';
+    const title = el('strong', '', dictionary.label);
+    const meta = el('span', 'card-meta', dictionary.entries.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(dictionary.sqliteBytes));
+    const state = el('span', 'card-state' + (record ? ' available' : ''), record ? 'Disponible hors ligne' : 'Non installé');
+    button.append(title, meta, state);
+    button.addEventListener('click', () => {
+      if (record) { pushRoute(); void openDictionary(dictionary.id); }
+      else { pushRoute(); showManage(dictionary.id); }
+    });
+    grid.append(button);
+  }
+}
+async function refreshInstalled() {
+  try { installed = await listVerifiedInstalled(); }
+  catch { installed = []; }
+  renderDictionaryCards();
+}
+async function searchGlobal(push = true) {
+  clearTimeout(globalTimer);
+  const term = $('#global-search').value.trim();
+  const results = $('#global-results');
+  if (!term) { results.replaceChildren(); $('#global-search-hint').textContent = installed.length ? 'Recherche dans les dictionnaires installés.' : 'Installez un dictionnaire pour commencer la consultation hors ligne.'; return; }
+  globalTimer = setTimeout(async () => {
+    try {
+      const response = await rpc('searchAll', { term, limit: 50 });
+      results.replaceChildren();
+      if (response.rows.length) {
+        for (const row of response.rows) results.append(resultButton(row, () => { if (push) pushRoute(); void loadEntry(row.dictionaryCode, row.id, false); }));
+        $('#global-search-hint').textContent = response.rows.length.toLocaleString('fr-FR') + ' résultat(s) dans les dictionnaires installés.';
+      } else {
+        $('#global-search-hint').textContent = installed.length ? 'Aucune fiche trouvée dans les dictionnaires installés.' : 'Aucun dictionnaire installé.';
+      }
+    } catch (error) { $('#global-search-hint').textContent = 'Recherche indisponible : ' + error.message; }
+  }, 220);
+}
+$('#global-search').addEventListener('input', () => searchGlobal());
+
+async function openDictionary(dictionaryId) {
+  const dictionary = DICTIONARIES.find((d) => d.id === dictionaryId);
+  if (!dictionary) return;
+  currentDictionary = dictionary; currentEntry = null; pageOffset = 0; hasMore = false;
+  $('#dictionary-title').textContent = dictionary.label;
+  $('#dictionary-search').value = '';
+  $('#dictionary-summary').textContent = dictionary.entries.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(dictionary.sqliteBytes) + ' installés sur cet appareil.';
+  showScreen('dictionary-screen');
+  await searchDictionaryPage(false);
+}
+async function searchDictionaryPage(append = false) {
+  if (!currentDictionary) return;
+  const term = $('#dictionary-search').value.trim();
+  if (!append) pageOffset = 0;
+  statusMessage($('#dictionary-message'), 'Recherche locale…');
+  try {
+    const response = await rpc('search', { dictionaryId: currentDictionary.id, term, limit: PAGE_SIZE, offset: pageOffset });
+    const list = $('#dictionary-results');
+    if (!append) list.replaceChildren();
+    for (const row of response.rows) list.append(resultButton(row, () => { pushRoute(); void loadEntry(currentDictionary.id, row.id, false); }));
+    hasMore = response.more;
+    pageOffset += response.rows.length;
+    $('#more-results').hidden = !hasMore;
+    statusMessage($('#dictionary-message'), response.rows.length ? (append ? 'Résultats supplémentaires chargés.' : '') : 'Aucune fiche trouvée.');
+  } catch (error) {
+    statusMessage($('#dictionary-message'), 'Lecture impossible : ' + error.message, true);
+  }
+}
+$('#dictionary-search').addEventListener('input', () => {
+  clearTimeout(dictionaryTimer);
+  dictionaryTimer = setTimeout(() => { pageOffset = 0; void searchDictionaryPage(false); }, 220);
+});
+$('#more-results').addEventListener('click', () => searchDictionaryPage(true));
+
+function renderField(field) {
+  const details = el('details', 'field-card');
+  const summary = el('summary', '', field.label || field.field_key || 'Rubrique');
+  const content = el('div', 'field-content');
+  const raw = field.content;
+  if (!field.hasRow) content.append(el('span', 'field-absence', 'Rubrique absente dans cette fiche.'));
+  else if (raw === null || raw === undefined) content.append(el('span', 'field-absence', 'Valeur NULL.'));
+  else if (formatValue(raw) === '') content.append(el('span', 'field-absence', 'Valeur vide.'));
+  else content.textContent = formatValue(raw);
+  details.append(summary, content);
+  details.dataset.fieldKey = field.field_key;
+  details.dataset.originalValue = JSON.stringify(raw ?? null);
+  details.dataset.hasRow = String(Boolean(field.hasRow));
+  return details;
+}
+function renderSources(rows) {
+  const root = $('#entry-sources');
+  root.replaceChildren();
+  if (!rows.length) { root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.')); return; }
+  for (const row of rows) {
+    const item = el('div', 'source-item');
+    const json = row.source_json || row.source_ref_json;
+    let source = {};
+    if (typeof json === 'string') { try { source = JSON.parse(json); } catch { source = { description: json }; } }
+    const name = row.name || row.source_name || source.name || source.title || source.label || 'Source documentaire';
+    item.append(el('strong', '', name));
+    const kind = row.source_kind || source.source_kind || source.kind;
+    if (kind) item.append(el('div', '', kind));
+    const excerpt = row.excerpt || source.excerpt || source.quote;
+    if (excerpt) item.append(el('p', '', excerpt));
+    const url = row.url || row.source_url || source.url || source.source_url;
+    if (url && /^https?:\/\//i.test(url)) {
+      const link = el('a', '', url); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
+    } else if (url) item.append(el('div', '', url));
+    const ref = row.bibliographic_reference || source.bibliographic_reference || source.reference;
+    if (ref) item.append(el('p', '', ref));
+    root.append(item);
+  }
+}
+function renderRelations(node, rows, target = 'target') {
+  node.replaceChildren();
+  if (!rows.length) { node.append(el('p', 'pocket-muted', 'Aucune relation enregistrée dans les dictionnaires installés.')); return; }
+  for (const relation of rows) {
+    const dictId = relation.targetDictionary || relation.target_dictionary_code || relation.target_dictionary || currentDictionary.id;
+    const entryId = relation.targetId || relation.target_entry_id || relation.related_entry_id;
+    const row = el('button', 'relation-row');
+    row.type = 'button';
+    const available = installed.some((item) => item.id === dictId);
+    const left = el('span');
+    left.append(el('strong', '', labelFor(dictId) + ' · ' + String(entryId || 'cible absente')));
+    if (relation.relation_type) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
+    if (relation.note) left.append(el('small', 'relation-note', relation.note));
+    row.append(left, el('span', 'result-arrow', available ? '›' : '…'));
+    row.disabled = !available || !entryId;
+    row.title = available ? 'Ouvrir la fiche cible' : 'Dictionnaire cible non installé';
+    if (available && entryId) row.addEventListener('click', () => { pushRoute(); void loadEntry(dictId, entryId, false); });
+    node.append(row);
+  }
+}
+async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
+  currentDictionary = DICTIONARIES.find((d) => d.id === dictionaryId) || null;
+  if (!currentDictionary) { statusMessage($('#entry-message'), 'Dictionnaire cible inconnu.', true); return; }
+  try {
+    const data = await rpc('entry', { dictionaryId, entryId });
+    if (!data?.entry) throw new Error('Fiche absente.');
+    currentEntry = data.entry;
+    currentFields = data.fields || [];
+    editMode = false;
+    showScreen('entry-screen');
+    renderEntry(data);
+    const [sources, outgoing, incoming] = await Promise.all([
+      rpc('sources', { dictionaryId, entryId }),
+      rpc('outgoing', { dictionaryId, entryId }),
+      rpc('incoming', { dictionaryId, entryId })
+    ]);
+    renderSources(sources || []);
+    renderRelations($('#outgoing-relations'), outgoing || []);
+    renderRelations($('#incoming-relations'), incoming || []);
+    $('#pathology-notice').hidden = dictionaryId !== 'pathologies';
+    statusMessage($('#entry-message'), '');
+  } catch (error) { statusMessage($('#entry-message'), 'Ouverture impossible : ' + error.message, true); }
+}
+function renderEntry() {
+  $('#entry-dictionary').textContent = currentDictionary?.label || '';
+  const title = $('#entry-title');
+  title.replaceChildren();
+  if (editMode) {
+    const input = el('input', 'edit-title');
+    input.value = currentEntry.title || '';
+    input.dataset.editTitle = 'true';
+    title.append(input);
+  } else title.textContent = currentEntry.title || '(intitulé absent)';
+  const container = $('#entry-content');
+  container.replaceChildren();
+  for (const field of currentFields) {
+    const details = renderField(field);
+    if (editMode) {
+      const textarea = el('textarea', 'edit-field');
+      textarea.value = typeof field.content === 'string' ? field.content : formatValue(field.content);
+      textarea.placeholder = !field.hasRow ? 'Rubrique absente — saisir une valeur pour la renseigner.' : field.content === null ? 'Valeur NULL — modifier seulement si nécessaire.' : 'Valeur vide.';
+      textarea.dataset.fieldKey = field.field_key;
+      details.querySelector('.field-content').replaceChildren(textarea);
+      details.open = true;
+    }
+    container.append(details);
+  }
+  $('#edit-entry').hidden = editMode;
+  $('#edit-actions').hidden = !editMode;
+}
+$('#edit-entry').addEventListener('click', () => { editMode = true; renderEntry(); });
+$('#cancel-edit').addEventListener('click', async () => { editMode = false; const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id }); currentEntry=data.entry; currentFields=data.fields; renderEntry(); });
+$('#save-edit').addEventListener('click', async () => {
+  const button = $('#save-edit'); button.disabled = true;
+  try {
+    const titleInput = document.querySelector('[data-edit-title]');
+    if (titleInput && titleInput.value !== String(currentEntry.title || '')) { await rpc('editTitle', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title: titleInput.value }); changed = true; }
+    let changed = false;
+    for (const input of document.querySelectorAll('.edit-field')) {
+      const field = currentFields.find((item) => String(item.field_key) === input.dataset.fieldKey);
+      if (!field) continue;
+      const original = typeof field.content === 'string' ? field.content : formatValue(field.content);
+      if (input.value !== original) { await rpc('editField', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, fieldKey: input.dataset.fieldKey, value: input.value }); changed = true; }
+    }
+    const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id });
+    if (changed) await markDictionaryModified(currentDictionary.id);
+    currentEntry=data.entry; currentFields=data.fields; editMode=false; renderEntry();
+    statusMessage($('#entry-message'), 'Modifications enregistrées dans cette SQLite locale.');
+  } catch (error) { statusMessage($('#entry-message'), 'Enregistrement incomplet ou refusé : ' + error.message, true); }
+  finally { button.disabled = false; }
+});
+
+async function showManage(targetId = null) {
+  currentDictionary = targetId ? DICTIONARIES.find((d) => d.id === targetId) : currentDictionary;
+  showScreen('manage-screen');
+  await renderInstallList();
+}
+function renderInstallRow(dictionary, record) {
+  const row = el('div', 'install-row');
+  const details = el('div');
+  details.append(el('strong', '', dictionary.label));
+  details.append(el('small', '', dictionary.entries.toLocaleString('fr-FR') + ' entrées · archive ' + formatBytes(dictionary.archiveBytes) + ' · SQLite ' + formatBytes(dictionary.sqliteBytes)));
+  details.append(el('small', '', record ? (record.modified ? 'Disponible · modifié localement' : 'Disponible') + ' • ' + formatBytes(record.bytes) : (partialInstallations.has(dictionary.id) ? 'Installation interrompue · reprenable' : 'Non installé')));
+  const button = el('button', record ? 'pocket-secondary' : 'pocket-primary', record ? 'Ouvrir' : (partialInstallations.has(dictionary.id) ? 'Reprendre' : 'Installer'));
+  button.type = 'button';
+  button.addEventListener('click', () => {
+    if (record) { pushRoute(); void openDictionary(dictionary.id); return; }
+    installTarget = dictionary.id;
+    $('#dictionary-file').value = '';
+    $('#dictionary-file').click();
+  });
+  row.append(details, button);
+  return row;
+}
+async function renderInstallList() {
+  try { installed = await listVerifiedInstalled(); } catch { installed = []; }
+  $('#install-list').replaceChildren(...DICTIONARIES.map((d) => renderInstallRow(d, installed.find((r) => r.id === d.id))));
+  try {
+    const estimate = await navigator.storage?.estimate?.();
+    const persisted = await navigator.storage?.persisted?.();
+    $('#storage-estimate').textContent = 'Volume décompressé total : ' + formatBytes(TOTAL_SQLITE_BYTES) + ' • archives : ' + formatBytes(TOTAL_ARCHIVE_BYTES) + '. Espace utilisé estimé : ' + formatBytes(estimate?.usage || 0) + ' / ' + formatBytes(estimate?.quota || 0) + '. Stockage persistant accordé : ' + (persisted ? 'oui' : 'non confirmé') + '.';
+  } catch { $('#storage-estimate').textContent = 'Volume total estimé : ' + formatBytes(TOTAL_SQLITE_BYTES) + ' décompressés.'; }
+  renderDictionaryCards();
+}
+
+function getRoot() {
+  if (!navigator.storage?.getDirectory) throw new Error('OPFS non pris en charge ici.');
+  return navigator.storage.getDirectory();
+}
+async function prefixMatches(sourceFile, targetFile, count) {
+  const chunk = 1024 * 1024;
+  for (let offset = 0; offset < count; offset += chunk) {
+    const end = Math.min(count, offset + chunk);
+    const [a, b] = await Promise.all([sourceFile.slice(offset, end).arrayBuffer(), targetFile.slice(offset, end).arrayBuffer()]);
+    const aa = new Uint8Array(a), bb = new Uint8Array(b);
+    if (aa.length !== bb.length || aa.some((byte, i) => byte !== bb[i])) return false;
+  }
+  return true;
+}
+function updateProgress(done, total, label) {
+  const progress = $('#install-progress'); progress.hidden = false;
+  progress.value = total ? Math.min(100, Math.floor(done / total * 100)) : 0;
+  statusMessage($('#install-message'), label + ' · ' + formatBytes(done) + ' / ' + formatBytes(total));
+}
+async function installSelectedFile(file, dictionaryId) {
+  const dictionary = DICTIONARIES.find((d) => d.id === dictionaryId);
+  if (!dictionary) throw new Error('Sélectionnez d’abord le dictionnaire cible.');
+  const compressed = /\.zst$/i.test(file.name);
+  const expectedSourceBytes = compressed ? dictionary.archiveBytes : dictionary.sqliteBytes;
+  const expectedSourceSha = compressed ? dictionary.archiveSha256 : dictionary.sqliteSha256;
+  if (file.size !== expectedSourceBytes) throw new Error('Taille du fichier non conforme au manifeste : ' + file.size + ' octets.');
+  const fileName = 'climat-dict-' + dictionaryId + '.sqlite';
+  const root = await getRoot();
+  let existing = null, resumeBytes = 0;
+  try {
+    const handle = await root.getFileHandle(fileName);
+    existing = await handle.getFile();
+    resumeBytes = existing.size;
+    if (resumeBytes > dictionary.sqliteBytes) throw new Error('Le fichier local dépasse la taille SQLite attendue; il est conservé pour inspection.');
+    if (installed.some((x) => x.id === dictionaryId)) throw new Error('Ce dictionnaire est déjà disponible et ne sera pas remplacé.');
+    if (resumeBytes && !compressed && !(await prefixMatches(file, existing, resumeBytes))) {
+      throw new Error('Le fichier choisi diffère du début de l’installation interrompue. Le fichier local est conservé.');
+    }
+  } catch (error) { if (error.name !== 'NotFoundError') throw error; }
+  if (resumeBytes && !compressed && !(await prefixMatches(file, existing, resumeBytes))) throw new Error('La reprise ne correspond pas au fichier local déjà écrit.');
+  const writer = new OpfsSyncWriter();
+  let outputBytes = resumeBytes;
+  let inputBytes = 0;
+  let inputHash = sha256.create();
+  let sqliteHash = sha256.create();
+  const header = createSQLiteHeaderValidator();
+  let opened = false;
+  let lastUi = 0;
+  const compareAndWrite = async (chunk) => {
+    sqliteHash.update(chunk);
+    header.push(chunk);
+    const start = outputBytes;
+    const end = start + chunk.byteLength;
+    if (start < resumeBytes) {
+      const prefixEnd = Math.min(end, resumeBytes);
+      const expectedPrefix = new Uint8Array(await existing.slice(start, prefixEnd).arrayBuffer());
+      const fromChunk = chunk.subarray(0, prefixEnd - start);
+      if (expectedPrefix.length !== fromChunk.length || expectedPrefix.some((byte, i) => byte !== fromChunk[i])) throw new Error('La reprise ne correspond plus au contenu partiellement installé.');
+    }
+    if (end > resumeBytes) {
+      const skip = Math.max(0, resumeBytes - start);
+      await writer.write(chunk.subarray(skip));
+    }
+    outputBytes = end;
+    if (Date.now() - lastUi > 250) {
+      updateProgress(outputBytes, dictionary.sqliteBytes, compressed ? 'Décompression et installation' : 'Installation du fichier SQLite');
+      lastUi = Date.now();
+    }
+  };
+  try {
+    const openedInfo = await writer.open(fileName, { resume: resumeBytes > 0 });
+    opened = true;
+    if (Number(openedInfo.positionBytes) !== resumeBytes) throw new Error('La position OPFS de reprise ne correspond pas à la taille du fichier.');
+    if (compressed) {
+      await pumpZstdFile(file, {
+        onInputChunk(bytes) {
+          inputHash.update(bytes); inputBytes += bytes.byteLength;
+          if (inputBytes === bytes.byteLength && !(bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd)) throw new Error('Signature Zstandard invalide.');
+        },
+        onOutputChunk: compareAndWrite
+      });
+    } else {
+      const block = 4 * 1024 * 1024;
+      for (let offset = 0; offset < file.size; offset += block) {
+        const bytes = new Uint8Array(await file.slice(offset, Math.min(file.size, offset + block)).arrayBuffer());
+        inputHash.update(bytes); inputBytes += bytes.byteLength;
+        await compareAndWrite(bytes);
+      }
+    }
+    if (inputBytes !== expectedSourceBytes || bytesToHex(inputHash.digest()) !== expectedSourceSha) throw new Error('L’empreinte du fichier sélectionné ne correspond pas au manifeste.');
+    if (outputBytes !== dictionary.sqliteBytes || bytesToHex(sqliteHash.digest()) !== dictionary.sqliteSha256) throw new Error('La SQLite décompressée ne correspond pas au manifeste.');
+    if (!header.valid) throw new Error('La signature SQLite est invalide.');
+    await writer.close(); opened = false;
+    const validation = await rpc('open', { dictionaryId });
+    if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
+    await rpc('close');
+    await saveInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
+    installed = await listVerifiedInstalled();
+    renderDictionaryCards(); await renderInstallList();
+    statusMessage($('#install-message'), dictionary.label + ' est installé et vérifié.');
+  } catch (error) {
+    if (opened) { try { await writer.abort(); } catch { /* partial data is retained for retry */ } }
+    $('#install-progress').hidden = true;
+    throw error;
+  }
+}
+$('#dictionary-file').addEventListener('change', async () => {
+  const file = $('#dictionary-file').files?.[0];
+  if (!file || !installTarget) return;
+  const target = installTarget; installTarget = null;
+  const buttons = document.querySelectorAll('.install-row button'); buttons.forEach((button) => { button.disabled = true; });
+  try {
+    await installSelectedFile(file, target);
+  } catch (error) {
+    statusMessage($('#install-message'), 'Installation interrompue ou refusée : ' + error.message, true);
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+    await renderInstallList();
+  }
+});
+
+const idb = new Promise((resolve, reject) => {
+  const request = indexedDB.open('climat-v5-ios-preview-data', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('dictionaries', { keyPath: 'id' });
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+async function saveInstallRecord(record) {
+  const db = await idb;
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction('dictionaries', 'readwrite');
+    tx.objectStore('dictionaries').put(record);
+    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function readInstallRecords() {
+  const db = await idb;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('dictionaries', 'readonly');
+    const request = tx.objectStore('dictionaries').getAll();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function listVerifiedInstalled() {
+  const [files, records] = await Promise.all([rpc('listInstalled'), readInstallRecords()]);
+  const recordById = new Map(records.map((record) => [record.id, record]));
+  const fileById = new Map(files.map((file) => [file.id, file]));
+  partialInstallations = new Set();
+  for (const dictionary of DICTIONARIES) {
+    const file = fileById.get(dictionary.id);
+    const record = recordById.get(dictionary.id);
+    if (file && (!record || record.sqliteSha256 !== dictionary.sqliteSha256 || file.bytes < dictionary.sqliteBytes)) {
+      partialInstallations.add(dictionary.id);
+    }
+  }
+  installed = DICTIONARIES.flatMap((dictionary) => {
+    const file = fileById.get(dictionary.id);
+    const record = recordById.get(dictionary.id);
+    if (!file || !record || record.fileName !== file.fileName || record.sqliteSha256 !== dictionary.sqliteSha256 || file.bytes < dictionary.sqliteBytes) return [];
+    return [{ ...file, ...record, bytes: file.bytes }];
+  });
+  return installed;
+}
+async function markDictionaryModified(dictionaryId) {
+  const record = (await readInstallRecords()).find((item) => item.id === dictionaryId);
+  if (!record) throw new Error('Le registre local d’installation est introuvable; la modification est conservée dans la base mais sa trace n’a pas pu être actualisée.');
+  await saveInstallRecord({ ...record, modified: true, lastEditedAt: new Date().toISOString() });
+}
+
+async function init() {
+  $('#version-label').textContent = 'CliMat V5 iOS · multibase 1.0 · ' + __CLIMAT_BUILD_COMMIT__;
+  $('#offline-label').textContent = navigator.onLine ? 'En ligne' : 'Hors ligne';
+  window.addEventListener('online', () => { $('#offline-label').textContent = 'En ligne'; });
+  window.addEventListener('offline', () => { $('#offline-label').textContent = 'Hors ligne'; });
+  $('#global-search').addEventListener('input', () => searchGlobal());
+  await refreshInstalled();
+  try {
+    const base = import.meta.env.BASE_URL || './';
+    await navigator.serviceWorker?.register(new URL('sw.js', new URL(base, location.href)), { scope: base, updateViaCache: 'none' });
+  } catch (error) { console.warn('Service worker non disponible', error); }
+  if (!crossOriginIsolated) $('#global-search-hint').textContent = 'Le navigateur n’a pas activé les fonctionnalités SQLite isolées requises.';
+}
+void init();

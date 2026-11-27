@@ -1,0 +1,180 @@
+import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
+import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
+import { inspectWasmResponse } from '../wasm-response.js';
+import { DICTIONARIES } from './catalog.js';
+import {
+  editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry,
+  getDictionarySources, getOutgoingRelations, searchDictionary, validateDictionaryDatabase
+} from './sqlite-adapters.js';
+
+let sqliteReady;
+let sqlite3;
+let activeDb = null;
+let activeId = null;
+let activeFile = null;
+
+async function ensureSQLite() {
+  if (!sqliteReady) {
+    sqliteReady = (async () => {
+      const wasmUrl = new URL(sqliteWasmUrl, self.location.href).href;
+      const response = await fetch(wasmUrl, { cache: 'no-store', credentials: 'same-origin' });
+      const checked = await inspectWasmResponse(response);
+      if (!checked.valid) throw new Error(checked.error || 'WASM SQLite invalide.');
+      const { bytes } = checked;
+      await WebAssembly.compile(bytes);
+      return sqlite3InitModule({
+        wasmBinary: bytes,
+        locateFile(path) { return path === 'sqlite3.wasm' ? wasmUrl : new URL(path, self.location.href).href; }
+      });
+    })().catch((error) => { sqliteReady = null; throw error; });
+  }
+  sqlite3 = await sqliteReady;
+  return sqlite3;
+}
+
+const dictionaryFor = (dictionaryId) => {
+  const dictionary = DICTIONARIES.find((item) => item.id === dictionaryId);
+  if (!dictionary) throw new Error('Dictionnaire inconnu : ' + dictionaryId);
+  return dictionary;
+};
+const fileNameFor = (dictionaryId) => 'climat-v5-ios-preview-dict-' + dictionaryId + '.sqlite';
+
+async function rootDirectory() {
+  if (!navigator.storage?.getDirectory) throw new Error('OPFS n’est pas disponible dans ce navigateur.');
+  return navigator.storage.getDirectory();
+}
+
+async function closeActive() {
+  if (activeDb) {
+    try { if (activeDb.isOpen()) activeDb.close(); } catch { /* close is best effort */ }
+  }
+  activeDb = null; activeId = null; activeFile = null;
+}
+
+async function openDictionary(dictionaryId) {
+  const dictionary = dictionaryFor(dictionaryId);
+  const fileName = fileNameFor(dictionaryId);
+  if (activeId === dictionaryId && activeDb?.isOpen()) return { db: activeDb, dictionary, fileName };
+  await closeActive();
+  const root = await rootDirectory();
+  const handle = await root.getFileHandle(fileName);
+  const file = await handle.getFile();
+  if (file.size < 100) throw new Error('Le fichier installé est incomplet ou trop petit.');
+  const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
+  if (header !== 'SQLite format 3\u0000') throw new Error('L’en-tête du fichier ne correspond pas à SQLite.');
+  await ensureSQLite();
+  const db = new sqlite3.oo1.OpfsDb('/' + fileName, 'c');
+  try {
+    const validation = validateDictionaryDatabase(db, dictionary);
+    activeDb = db; activeId = dictionaryId; activeFile = fileName;
+    return { db, dictionary, fileName, validation, bytes: file.size };
+  } catch (error) {
+    try { db.close(); } catch { /* close failed database */ }
+    throw error;
+  }
+}
+
+async function listInstalled() {
+  const root = await rootDirectory();
+  const installed = new Map();
+  for await (const [name, handle] of root.entries()) {
+    const match = /^climat-v5-ios-preview-dict-([a-z-]+)\.sqlite$/.exec(name);
+    if (!match || handle.kind !== 'file') continue;
+    const dictionaryId = match[1];
+    const dictionary = DICTIONARIES.find((item) => item.id === dictionaryId);
+    if (!dictionary) continue;
+    const file = await handle.getFile();
+    installed.set(dictionaryId, { id: dictionaryId, bytes: file.size, lastModified: file.lastModified, fileName: name });
+  }
+  return [...installed.values()];
+}
+
+async function searchOne(dictionaryId, term, limit, offset = 0) {
+  const { db, dictionary } = await openDictionary(dictionaryId);
+  return searchDictionary(db, dictionary, term, limit, offset);
+}
+
+async function searchAll(term, limit = 50) {
+  const installed = await listInstalled();
+  const collected = [];
+  const perDictionaryLimit = Math.max(1, Math.min(20, Math.ceil(limit / Math.max(1, installed.length)) + 2));
+  for (const item of installed) {
+    try {
+      const result = await searchOne(item.id, term, perDictionaryLimit);
+      collected.push(...result.rows);
+    } finally {
+      await closeActive();
+    }
+  }
+  collected.sort((a, b) => String(a.title).localeCompare(String(b.title), 'fr') || a.dictionaryName.localeCompare(b.dictionaryName, 'fr') || a.id.localeCompare(b.id));
+  return { rows: collected.slice(0, limit), more: collected.length > limit, installed: installed.map((x) => x.id), totalScanned: collected.length };
+}
+
+async function incomingAll(dictionaryId, entryId) {
+  const target = dictionaryFor(dictionaryId);
+  const installed = await listInstalled();
+  const relations = [];
+  for (const source of installed) {
+    try {
+      const { db, dictionary } = await openDictionary(source.id);
+      relations.push(...findIncomingFromDictionary(db, dictionary, target, entryId));
+    } finally {
+      await closeActive();
+    }
+  }
+  return relations;
+}
+
+async function execute(type, payload = {}) {
+  if (type === 'status') {
+    const installed = await listInstalled();
+    return {
+      dictionaries: DICTIONARIES.map((d) => {
+        const row = installed.find((x) => x.id === d.id);
+        return { ...d, state: row ? 'available' : 'not-installed', installedBytes: row?.bytes ?? 0 };
+      })
+    };
+  }
+  if (type === 'listInstalled') return listInstalled();
+  if (type === 'open') {
+    const opened = await openDictionary(payload.dictionaryId);
+    return { dictionary: opened.dictionary, entryCount: opened.validation.entryCount, bytes: opened.bytes, fileName: opened.fileName };
+  }
+  if (type === 'close') { await closeActive(); return { closed: true }; }
+  if (type === 'search') return searchOne(payload.dictionaryId, payload.term || '', payload.limit, payload.offset);
+  if (type === 'searchAll') return searchAll(payload.term || '', payload.limit);
+  if (type === 'entry') {
+    const opened = await openDictionary(payload.dictionaryId);
+    const result = getDictionaryEntry(opened.db, opened.dictionary, payload.entryId);
+    if (!result) throw new Error('Fiche introuvable dans le dictionnaire indiqué.');
+    return result;
+  }
+  if (type === 'sources') {
+    const opened = await openDictionary(payload.dictionaryId);
+    return getDictionarySources(opened.db, opened.dictionary, payload.entryId);
+  }
+  if (type === 'outgoing') {
+    const opened = await openDictionary(payload.dictionaryId);
+    return getOutgoingRelations(opened.db, opened.dictionary, payload.entryId);
+  }
+  if (type === 'incoming') return incomingAll(payload.dictionaryId, payload.entryId);
+  if (type === 'editTitle') {
+    const opened = await openDictionary(payload.dictionaryId);
+    return editEntryTitle(opened.db, opened.dictionary, payload.entryId, payload.title);
+  }
+  if (type === 'editField') {
+    const opened = await openDictionary(payload.dictionaryId);
+    return editFieldValue(opened.db, opened.dictionary, payload.entryId, payload.fieldKey, payload.value);
+  }
+  throw new Error('Commande multibase inconnue : ' + type);
+}
+
+let requestQueue = Promise.resolve();
+self.addEventListener('message', (event) => {
+  const message = event.data || {};
+  const task = requestQueue.then(async () => {
+    try { self.postMessage({ id: message.id, result: await execute(message.type, message.payload || {}) }); }
+    catch (error) { self.postMessage({ id: message.id, error: String(error?.message || error), errorName: error?.name || 'Error' }); }
+  });
+  requestQueue = task.then(() => undefined, () => undefined);
+});
