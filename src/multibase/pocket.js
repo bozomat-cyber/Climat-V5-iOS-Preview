@@ -202,7 +202,10 @@ function renderField(field) {
   if (!field.hasRow) content.append(el('span', 'field-absence', 'Rubrique absente dans cette fiche.'));
   else if (raw === null || raw === undefined) content.append(el('span', 'field-absence', 'Valeur NULL.'));
   else if (formatValue(raw) === '') content.append(el('span', 'field-absence', 'Valeur vide.'));
-  else content.textContent = formatValue(raw);
+  else {
+    const value = formatValue(raw);
+    for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
+  }
   details.append(summary, content);
   details.dataset.fieldKey = field.field_key;
   details.dataset.originalValue = JSON.stringify(raw ?? null);
@@ -223,7 +226,28 @@ function renderSources(rows) {
     const kind = row.source_kind || source.source_kind || source.kind;
     if (kind) item.append(el('div', '', kind));
     const excerpt = row.excerpt || source.excerpt || source.quote;
-    if (excerpt) item.append(el('p', '', excerpt));
+    if (excerpt) {
+      let structured;
+      try { structured = typeof excerpt === 'string' ? JSON.parse(excerpt) : excerpt; } catch {}
+      if (structured && typeof structured === 'object') {
+        const details = el('details', 'source-details');
+        details.append(el('summary', '', 'Informations documentaires détaillées'));
+        function appendData(parent, data) {
+          const labels = {corpus_source_id:'Identifiant du corpus', references:'Références', passage_id:'Passage', titre:'Titre', localisation:'Localisation', metadata:'Métadonnées', page_source:'Page source', localisation_originale:'Localisation originale', transcription_status:'État de transcription', scope:'Périmètre', decision:'Décision documentaire'};
+          for (const [key, value] of Object.entries(data)) {
+            const block = el('div', 'source-detail');
+            if (!Array.isArray(data)) block.append(el('strong', '', labels[key] || key.replace(/_/g,' ')));
+            let nested = value;
+            if (typeof value === 'string') { try { const parsed = JSON.parse(value); if (parsed && typeof parsed === 'object') nested = parsed; } catch {} }
+            if (nested && typeof nested === 'object') appendData(block, nested);
+            else block.append(el('div', '', nested === null ? 'NULL' : String(nested)));
+            parent.append(block);
+          }
+        }
+        appendData(details, structured);
+        item.append(details);
+      } else item.append(el('p', 'source-excerpt', excerpt));
+    }
     const url = row.url || row.source_url || source.url || source.source_url;
     if (url && /^https?:\/\//i.test(url)) {
       const link = el('a', '', url); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
@@ -243,7 +267,13 @@ function renderRelations(node, rows, target = 'target') {
     row.type = 'button';
     const available = installed.some((item) => item.id === dictId);
     const left = el('span');
-    left.append(el('strong', '', labelFor(dictId) + ' · ' + String(entryId || 'cible absente')));
+    const heading = el('strong', '', relation.targetTitle || relation.target_title || labelFor(dictId) + ' · ' + String(entryId || 'cible absente'));
+    left.append(heading);
+    if (available && entryId && !relation.targetTitle && !relation.target_title) {
+      if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
+      else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
+    }
+    left.append(el('small', 'relation-note', labelFor(dictId)));
     if (relation.relation_type) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
     if (relation.note) left.append(el('small', 'relation-note', relation.note));
     row.append(left, el('span', 'result-arrow', available ? '›' : '…'));
@@ -290,6 +320,7 @@ function renderEntry() {
   container.replaceChildren();
   for (const field of currentFields) {
     const details = renderField(field);
+    details.open = true;
     if (editMode) {
       const textarea = el('textarea', 'edit-field');
       textarea.value = typeof field.content === 'string' ? field.content : formatValue(field.content);
