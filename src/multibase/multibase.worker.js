@@ -167,6 +167,19 @@ async function deleteDictionary(dictionaryId) {
   if (activeDb?.isOpen()) activeDb.close();
   activeDb = null; activeId = null; activeFile = null; activeValidation = null; activeBytes = null;
   const root = await rootDirectory();
+  const names = [fileNameFor(dictionaryId)];
+  if (dictionaryId === 'resolutions') names.push('climat-v5-ios-preview-dict-resolutions.sqlite');
+  const targets = new Set(names.flatMap(name => ['', '-journal', '-wal', '-shm'].map(suffix => name + suffix)));
+  const poolName = dictionaryId === 'resolutions' ? '.climat-resolutions-pilot-v1' : null;
+  async function measure(dir, scoped = false) {
+    let bytes = 0;
+    for await (const [name, handle] of dir.entries()) {
+      if (!scoped && !targets.has(name) && name !== poolName) continue;
+      bytes += handle.kind === 'file' ? (await handle.getFile()).size : await measure(handle, true);
+    }
+    return bytes;
+  }
+  const beforeBytes = await measure(root);
   const remove = async (name, recursive = false) => {
     try { await root.removeEntry(name, {recursive}); }
     catch (error) { if (error.name !== 'NotFoundError') throw error; }
@@ -179,12 +192,12 @@ async function deleteDictionary(dictionaryId) {
     }
     await remove('.climat-resolutions-pilot-v1', true);
   }
-  const names = [fileNameFor(dictionaryId)];
-  if (dictionaryId === 'resolutions') names.push('climat-v5-ios-preview-dict-resolutions.sqlite');
-  for (const name of names) {
-    for (const suffix of ['', '-journal', '-wal', '-shm']) await remove(name + suffix);
+  for (const name of targets) await remove(name);
+  const afterBytes = await measure(root);
+  for await (const [name] of root.entries()) {
+    if (targets.has(name) || name === poolName) throw new Error('Fichier résiduel : ' + name);
   }
-  return {deleted: true};
+  return {deleted: true, beforeBytes, afterBytes, removedBytes: beforeBytes - afterBytes};
 }
 async function execute(type, payload = {}) {
   if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
