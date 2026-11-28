@@ -308,9 +308,9 @@ $('#cancel-edit').addEventListener('click', async () => { editMode = false; cons
 $('#save-edit').addEventListener('click', async () => {
   const button = $('#save-edit'); button.disabled = true;
   try {
+    let changed = false;
     const titleInput = document.querySelector('[data-edit-title]');
     if (titleInput && titleInput.value !== String(currentEntry.title || '')) { await rpc('editTitle', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title: titleInput.value }); changed = true; }
-    let changed = false;
     for (const input of document.querySelectorAll('.edit-field')) {
       const field = currentFields.find((item) => String(item.field_key) === input.dataset.fieldKey);
       if (!field) continue;
@@ -351,6 +351,23 @@ function renderInstallRow(dictionary, record) {
     $('#dictionary-file').value = '';
     $('#dictionary-file').click();
   });
+  if (dictionary.id === 'resolutions' && record) {
+    const audit = el('button', 'pocket-secondary', 'Analyser la taille SQLite');
+    audit.type = 'button';
+    audit.addEventListener('click', async () => {
+      audit.disabled = true;
+      try {
+        const report = await rpc('sizeReport', {dictionaryId: dictionary.id});
+        const lines = ['Taille SQLite : ' + formatBytes(report.pageSize * report.pageCount),
+          'Pages libres : ' + formatBytes(report.pageSize * report.freePages),
+          ...report.objects.map(x => x.name + ' : ' + formatBytes(x.bytes))];
+        if (report.error) lines.push('Détail des tables indisponible : ' + report.error);
+        statusMessage($('#install-message'), lines.join(' | '));
+      } catch(e) { statusMessage($('#install-message'), e.message, true); }
+      finally { audit.disabled = false; }
+    });
+    details.append(audit);
+  }
   row.append(details, button);
   return row;
 }
