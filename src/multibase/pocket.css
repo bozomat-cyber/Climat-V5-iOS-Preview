@@ -99,3 +99,6 @@ progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-colo
 .edit-field{min-height:200px}
 
 .install-actions{display:flex;flex-direction:column;align-items:stretch;gap:8px;max-width:132px}.delete-dictionary{color:#943e36;border-color:#cba49e;font-size:12px;white-space:normal}.delete-dictionary:disabled{opacity:.55}
+
+/* Compact reading cards; preserve body text and editing layout. */
+.field-card{margin:8px 0}.field-card summary{font-size:15px;padding:10px 12px}.field-content{padding:0 12px 12px}.pocket-panel{padding:12px;margin:9px 0}.pocket-panel summary{font-size:15px}.relation-fold[open]>summary{margin-bottom:10px}.empty-fields>.field-card{margin:6px 10px}.field-content p{margin-bottom:10px}
