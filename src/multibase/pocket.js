@@ -401,7 +401,38 @@ function renderInstallRow(dictionary, record) {
     });
     details.append(audit);
   }
-  row.append(details, button);
+  const actions = el('div', 'install-actions');
+  actions.append(button);
+  if (record || partialInstallations.has(dictionary.id)) {
+    const remove = el('button', 'pocket-secondary delete-dictionary', 'Supprimer les données');
+    remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      if (editMode || document.querySelector('.install-row button:disabled')) return;
+      if (!confirm('Supprimer les données locales de « ' + dictionary.label + ' » ? Les modifications personnelles de ce dictionnaire seront perdues. Les autres dictionnaires et les originaux GitHub seront conservés.')) return;
+      const buttons = [...document.querySelectorAll('.install-row button')];
+      buttons.forEach(b => b.disabled = true);
+      try {
+        await rpc('deleteDictionary', {dictionaryId:dictionary.id});
+        const db = await idb;
+        await new Promise((resolve,reject) => {
+          const tx = db.transaction('dictionaries','readwrite');
+          tx.objectStore('dictionaries').delete(dictionary.id);
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('Suppression du registre interrompue.'));
+        });
+        if (currentDictionary?.id === dictionary.id) { currentDictionary = null; currentEntry = null; currentFields = []; routeStack = []; }
+        statusMessage($('#install-message'), dictionary.label + ' : données locales supprimées.');
+      } catch(error) {
+        statusMessage($('#install-message'), 'Suppression incomplète : ' + error.message, true);
+      } finally {
+        buttons.forEach(b => b.disabled = false);
+        await renderInstallList();
+      }
+    });
+    actions.append(remove);
+  }
+  row.append(details, actions);
   return row;
 }
 async function renderInstallList() {
