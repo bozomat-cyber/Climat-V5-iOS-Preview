@@ -97,3 +97,5 @@ progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-colo
 .relation-row small{margin-top:4px}
 .relation-panel .pocket-muted{margin-bottom:0}
 .edit-field{min-height:200px}
+
+.install-actions{display:flex;flex-direction:column;align-items:stretch;gap:8px;max-width:132px}.delete-dictionary{color:#943e36;border-color:#cba49e;font-size:12px;white-space:normal}.delete-dictionary:disabled{opacity:.55}
