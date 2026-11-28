@@ -274,15 +274,17 @@ function renderRelations(node, rows, target = 'target') {
   node.replaceChildren();
   if (!rows.length) { node.append(el('p', 'pocket-muted', 'Aucune relation enregistrée dans les dictionnaires installés.')); return; }
   for (const relation of rows) {
-    const dictId = relation.targetDictionary || relation.target_dictionary_code || relation.target_dictionary || currentDictionary.id;
-    const entryId = relation.targetId || relation.target_entry_id || relation.related_entry_id;
+    const incoming = target === 'source';
+    const dictId = incoming ? (relation.sourceDictionary || relation.source_dictionary_code || relation.source_dictionary) : (relation.targetDictionary || relation.target_dictionary_code || relation.target_dictionary || currentDictionary.id);
+    const entryId = incoming ? (relation.sourceId || relation.source_entry_id || relation.entry_id) : (relation.targetId || relation.target_entry_id || relation.related_entry_id);
+    const endpointTitle = incoming ? (relation.sourceTitle || relation.source_title) : (relation.targetTitle || relation.target_title);
     const row = el('button', 'relation-row');
     row.type = 'button';
     const available = installed.some((item) => item.id === dictId);
     const left = el('span');
-    const heading = el('strong', '', relation.targetTitle || relation.target_title || labelFor(dictId) + ' · ' + String(entryId || 'cible absente'));
+    const heading = el('strong', '', endpointTitle || labelFor(dictId) + ' · ' + String(entryId || 'cible absente'));
     left.append(heading);
-    if (available && entryId && !relation.targetTitle && !relation.target_title) {
+    if (available && entryId && !endpointTitle) {
       if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
       else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
     }
@@ -291,7 +293,7 @@ function renderRelations(node, rows, target = 'target') {
     if (relation.note) left.append(el('small', 'relation-note', relation.note));
     row.append(left, el('span', 'result-arrow', available ? '›' : '…'));
     row.disabled = !available || !entryId;
-    row.title = available ? 'Ouvrir la fiche cible' : 'Dictionnaire cible non installé';
+    row.title = available ? (incoming ? 'Ouvrir la fiche source' : 'Ouvrir la fiche cible') : 'Dictionnaire non installé';
     if (available && entryId) row.addEventListener('click', () => { pushRoute(); void loadEntry(dictId, entryId, false); });
     node.append(row);
   }
@@ -314,7 +316,7 @@ async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
     ]);
     renderSources(sources || []);
     renderRelations($('#outgoing-relations'), outgoing || []);
-    renderRelations($('#incoming-relations'), incoming || []);
+    renderRelations($('#incoming-relations'), incoming || [], 'source');
     $('#pathology-notice').hidden = dictionaryId !== 'pathologies';
     statusMessage($('#entry-message'), '');
   } catch (error) { statusMessage($('#entry-message'), 'Ouverture impossible : ' + error.message, true); }
