@@ -349,7 +349,11 @@ function renderEntry() {
   if (emptyFields.length) {
     const group = el('details', 'field-card empty-fields');
     group.append(el('summary', '', 'Rubriques non renseignées (' + emptyFields.length + ')'));
-    for (const field of emptyFields) group.append(renderField(field));
+    const list = el('ul', 'pocket-muted');
+    list.style.margin = '0 12px 12px';
+    list.style.paddingLeft = '20px';
+    for (const field of emptyFields) list.append(el('li', '', field.label || field.field_key || 'Rubrique'));
+    group.append(list);
     container.append(group);
   }
   $('#edit-entry').hidden = editMode;
