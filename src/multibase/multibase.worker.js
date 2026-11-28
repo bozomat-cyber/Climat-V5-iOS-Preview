@@ -162,7 +162,32 @@ async function incomingAll(dictionaryId, entryId) {
   return relations;
 }
 
+async function deleteDictionary(dictionaryId) {
+  dictionaryFor(dictionaryId);
+  if (activeDb?.isOpen()) activeDb.close();
+  activeDb = null; activeId = null; activeFile = null; activeValidation = null; activeBytes = null;
+  const root = await rootDirectory();
+  const remove = async (name, recursive = false) => {
+    try { await root.removeEntry(name, {recursive}); }
+    catch (error) { if (error.name !== 'NotFoundError') throw error; }
+  };
+  if (dictionaryId === 'resolutions') {
+    // Dedicated pool contains only Resolutions. Release its access handles before removal.
+    if (resolutionPool) {
+      await resolutionPool.removeVfs();
+      resolutionPool = undefined;
+    }
+    await remove('.climat-resolutions-pilot-v1', true);
+  }
+  const names = [fileNameFor(dictionaryId)];
+  if (dictionaryId === 'resolutions') names.push('climat-v5-ios-preview-dict-resolutions.sqlite');
+  for (const name of names) {
+    for (const suffix of ['', '-journal', '-wal', '-shm']) await remove(name + suffix);
+  }
+  return {deleted: true};
+}
 async function execute(type, payload = {}) {
+  if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
   if (type === 'status') {
     const installed = await listInstalled();
     return {
