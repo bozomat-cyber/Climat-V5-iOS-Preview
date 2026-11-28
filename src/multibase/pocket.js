@@ -576,7 +576,37 @@ async function markDictionaryModified(dictionaryId) {
   await saveInstallRecord({ ...record, modified: true, lastEditedAt: new Date().toISOString() });
 }
 
+async function reloadNewVersion(button) {
+  if (!navigator.onLine) { alert('Connectez-vous à Internet pour actualiser CliMat.'); return; }
+  if (editMode || document.querySelector('.install-row button:disabled')) { alert('Terminez la modification ou l’installation en cours.'); return; }
+  button.disabled = true;
+  button.textContent = 'Actualisation…';
+  try {
+    const base = import.meta.env.BASE_URL || './';
+    const url = new URL('pocket.html', new URL(base, location.href));
+    url.searchParams.set('refresh', String(Date.now()));
+    const response = await fetch(url, {cache:'no-store'});
+    if (!response.ok) throw new Error('Serveur indisponible.');
+    const registration = await navigator.serviceWorker?.getRegistration(base);
+    if (registration) await registration.unregister();
+    // Only application-shell caches; never touch OPFS or IndexedDB.
+    if (typeof caches !== 'undefined') {
+      for (const key of await caches.keys()) {
+        if (key.startsWith('climat-v5-ios-pocket-')) await caches.delete(key);
+      }
+    }
+    location.replace(url.href);
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = 'Recharger la nouvelle version';
+    alert('Actualisation impossible : ' + error.message);
+  }
+}
 async function init() {
+  const refreshButton = el('button', 'pocket-secondary', 'Recharger la nouvelle version');
+  refreshButton.type = 'button';
+  refreshButton.addEventListener('click', () => void reloadNewVersion(refreshButton));
+  $('#storage-estimate').before(refreshButton);
   $('#version-label').textContent = 'CliMat V5 iOS · multibase 1.0 · ' + __CLIMAT_BUILD_COMMIT__;
   $('#offline-label').textContent = navigator.onLine ? 'En ligne' : 'Hors ligne';
   window.addEventListener('online', () => { $('#offline-label').textContent = 'En ligne'; });
