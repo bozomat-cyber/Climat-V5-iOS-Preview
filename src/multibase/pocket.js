@@ -200,8 +200,8 @@ function renderField(field) {
   const content = el('div', 'field-content');
   const raw = field.content;
   if (!field.hasRow) content.append(el('span', 'field-absence', 'Rubrique absente dans cette fiche.'));
-  else if (raw === null || raw === undefined) content.append(el('span', 'field-absence', 'Valeur NULL.'));
-  else if (formatValue(raw) === '') content.append(el('span', 'field-absence', 'Valeur vide.'));
+  else if (raw === null || raw === undefined) content.append(el('span', 'field-absence', 'Non renseigné.'));
+  else if (formatValue(raw) === '') content.append(el('span', 'field-absence', 'Non renseigné.'));
   else {
     const value = formatValue(raw);
     for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
@@ -258,6 +258,19 @@ function renderSources(rows) {
   }
 }
 function renderRelations(node, rows, target = 'target') {
+  const panel = node.closest('.relation-panel');
+  if (panel) {
+    let details = panel.querySelector('details.relation-fold');
+    if (!details) {
+      const heading = panel.querySelector('h2');
+      details = el('details', 'relation-fold');
+      details.append(el('summary', '', heading?.textContent || 'Relations'));
+      heading?.remove();
+      panel.append(details); details.append(node);
+    }
+    details.querySelector('summary').textContent = (node.id === 'outgoing-relations' ? 'Relations sortantes' : 'Relations entrantes') + ' (' + rows.length + ')';
+    details.open = rows.length > 0;
+  }
   node.replaceChildren();
   if (!rows.length) { node.append(el('p', 'pocket-muted', 'Aucune relation enregistrée dans les dictionnaires installés.')); return; }
   for (const relation of rows) {
@@ -318,18 +331,26 @@ function renderEntry() {
   } else title.textContent = currentEntry.title || '(intitulé absent)';
   const container = $('#entry-content');
   container.replaceChildren();
+  const emptyFields = [];
   for (const field of currentFields) {
+    if (!editMode && (!field.hasRow || field.content == null || formatValue(field.content).trim() === '')) { emptyFields.push(field); continue; }
     const details = renderField(field);
     details.open = true;
     if (editMode) {
       const textarea = el('textarea', 'edit-field');
       textarea.value = typeof field.content === 'string' ? field.content : formatValue(field.content);
-      textarea.placeholder = !field.hasRow ? 'Rubrique absente — saisir une valeur pour la renseigner.' : field.content === null ? 'Valeur NULL — modifier seulement si nécessaire.' : 'Valeur vide.';
+      textarea.placeholder = !field.hasRow ? 'Rubrique absente — saisir une valeur pour la renseigner.' : field.content === null ? 'Valeur NULL — modifier seulement si nécessaire.' : 'Non renseigné.';
       textarea.dataset.fieldKey = field.field_key;
       details.querySelector('.field-content').replaceChildren(textarea);
       details.open = true;
     }
     container.append(details);
+  }
+  if (emptyFields.length) {
+    const group = el('details', 'field-card empty-fields');
+    group.append(el('summary', '', 'Rubriques non renseignées (' + emptyFields.length + ')'));
+    for (const field of emptyFields) group.append(renderField(field));
+    container.append(group);
   }
   $('#edit-entry').hidden = editMode;
   $('#edit-actions').hidden = !editMode;
