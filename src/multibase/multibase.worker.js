@@ -173,7 +173,18 @@ async function execute(type, payload = {}) {
     let objects = [], error = null;
     try { objects = db.exec({sql:'SELECT name, sum(pgsize) AS bytes FROM dbstat GROUP BY name ORDER BY bytes DESC LIMIT 30',rowMode:'object',returnValue:'resultRows'}); }
     catch(e) { error = String(e.message || e); }
-    return {pageSize,pageCount,freePages,objects,error};
+    let metadata = [], metadataError = null;
+    if (payload.dictionaryId === 'resolutions') {
+      try {
+        const columns = db.selectArrays('PRAGMA table_info(metadata)').map(r=>r[1]);
+        const q = s => '"' + s.replaceAll('"','""') + '"';
+        const key = columns.find(x=>['key','name','meta_key'].includes(x));
+        const value = columns.find(x=>['value','value_json','meta_value'].includes(x));
+        if (!key || !value) throw new Error('Colonnes : '+columns.join(', '));
+        metadata = db.selectObjects('SELECT substr(CAST('+q(key)+' AS TEXT),1,120) AS key, length(CAST('+q(value)+' AS BLOB)) AS bytes FROM metadata ORDER BY bytes DESC LIMIT 15');
+      } catch(e) { metadataError = String(e.message || e); }
+    }
+    return {pageSize,pageCount,freePages,objects,error,metadata,metadataError};
   }
   if (type === 'close') { await closeActive(); return { closed: true }; }
   if (type === 'search') return searchOne(payload.dictionaryId, payload.term || '', payload.limit, payload.offset);
