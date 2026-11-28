@@ -361,6 +361,8 @@ function renderInstallRow(dictionary, record) {
         const lines = ['Taille SQLite : ' + formatBytes(report.pageSize * report.pageCount),
           'Pages libres : ' + formatBytes(report.pageSize * report.freePages),
           ...report.objects.map(x => x.name + ' : ' + formatBytes(x.bytes))];
+        if (report.metadata?.length) lines.push('Métadonnées les plus lourdes :', ...report.metadata.map(x=>x.key+' : '+(x.bytes/1048576).toFixed(2)+' Mio'));
+        if (report.metadataError) lines.push(report.metadataError);
         if (report.error) lines.push('Détail des tables indisponible : ' + report.error);
         statusMessage($('#install-message'), lines.join(' | '));
       } catch(e) { statusMessage($('#install-message'), e.message, true); }
