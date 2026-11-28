@@ -212,7 +212,7 @@ export function getOutgoingRelations(db, dictionary, entryId) {
     return db.selectObjects('SELECT * FROM relations WHERE owner_entry_id=? OR entry_id=? ORDER BY ordinal', [entryId, entryId])
       .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.owner_entry_id || row.entry_id), targetId: id(row.related_entry_id) }));
   }
-  const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,direction,note FROM entry_links WHERE entry_id=? ORDER BY relation_type,related_entry_id', [entryId])
+  const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE entry_id=? ORDER BY relation_type,related_entry_id', [entryId])
     .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' }));
   const external = inspectTables(db).has('multibase_external_relations')
     ? db.selectObjects('SELECT * FROM multibase_external_relations WHERE source_dictionary_code=? AND source_entry_id=? ORDER BY target_dictionary_code,target_entry_id,relation_type', [dictionary.id, entryId])
@@ -240,7 +240,7 @@ export function findIncomingFromDictionary(db, sourceDictionary, targetDictionar
   }
   const rows = [];
   if (sourceDictionary.id === targetDictionary.id) {
-    rows.push(...db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,direction,note FROM entry_links WHERE related_entry_id=? ORDER BY entry_id', [targetId])
+    rows.push(...db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE related_entry_id=? ORDER BY entry_id', [targetId])
       .map((row) => ({ ...row, sourceDictionary: sourceDictionary.id, targetDictionary: targetDictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' })));
   }
   if (inspectTables(db).has('multibase_external_relations')) {
@@ -270,6 +270,6 @@ export function getIncomingRelations(db, dictionary, entryId) {
     return db.selectObjects('SELECT * FROM relations WHERE related_entry_id=? ORDER BY owner_entry_id,ordinal', [entryId])
       .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.owner_entry_id || row.entry_id), targetId: id(entryId) }));
   }
-  return db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,direction,note FROM entry_links WHERE related_entry_id=? ORDER BY entry_id', [entryId])
+  return db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE related_entry_id=? ORDER BY entry_id', [entryId])
     .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' }));
 }
