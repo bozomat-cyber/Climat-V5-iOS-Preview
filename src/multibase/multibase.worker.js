@@ -164,7 +164,12 @@ async function incomingAll(dictionaryId, entryId) {
       await closeActive();
     }
   }
-  return relations;
+  const unique = new Map();
+  for (const relation of relations) {
+    const key = JSON.stringify([relation.sourceDictionary, relation.sourceId, relation.targetDictionary, relation.targetId, relation.relation_type, relation.direction || '', relation.note || '']);
+    if (!unique.has(key)) unique.set(key, relation);
+  }
+  return [...unique.values()];
 }
 
 async function deleteDictionary(dictionaryId) {
