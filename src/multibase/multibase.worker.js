@@ -20,7 +20,19 @@ async function ensureSQLite() {
   if (!sqliteReady) {
     sqliteReady = (async () => {
       const wasmUrl = new URL(sqliteWasmUrl, self.location.href).href;
-      const response = await fetch(wasmUrl, { cache: 'no-store', credentials: 'same-origin' });
+      let response;
+      // Dedicated workers may not be controlled by the page's service worker on iOS.
+      if (typeof caches !== 'undefined') {
+        const keys = (await caches.keys()).filter(k => k.startsWith('climat-v5-ios-pocket-'));
+        for (const key of keys.reverse()) {
+          const cached = await (await caches.open(key)).match(wasmUrl);
+          if (cached) { response = cached; break; }
+        }
+      }
+      if (!response) {
+        try { response = await fetch(wasmUrl, { cache: 'default', credentials: 'same-origin' }); }
+        catch (error) { throw new Error('Moteur SQLite WASM indisponible hors ligne : ' + error.message); }
+      }
       const checked = await inspectWasmResponse(response);
       if (!checked.valid) throw new Error(checked.error || 'WASM SQLite invalide.');
       const { bytes } = checked;
