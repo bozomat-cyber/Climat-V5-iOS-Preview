@@ -37,5 +37,7 @@ export function verifyDictionaryManifest(manifest, id) {
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
-  return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(bytes / 1024 ** 3) + ' Gio';
+  const units = ['octets', 'Kio', 'Mio', 'Gio', 'Tio'];
+  const unit = bytes < 1024 ? 0 : Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: unit ? 2 : 0 }).format(bytes / 1024 ** unit) + ' ' + units[unit];
 }
