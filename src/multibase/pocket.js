@@ -493,10 +493,11 @@ function updateProgress(done, total, label) {
 async function installSelectedFile(file, dictionaryId) {
   const dictionary = DICTIONARIES.find((d) => d.id === dictionaryId);
   if (!dictionary) throw new Error('Sélectionnez d’abord le dictionnaire cible.');
-  const compressed = /\.zst$/i.test(file.name);
+  const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const compressed = signature.length === 4 && signature[0] === 0x28 && signature[1] === 0xb5 && signature[2] === 0x2f && signature[3] === 0xfd;
   const expectedSourceBytes = compressed ? dictionary.archiveBytes : dictionary.sqliteBytes;
   const expectedSourceSha = compressed ? dictionary.archiveSha256 : dictionary.sqliteSha256;
-  if (file.size !== expectedSourceBytes) throw new Error('Taille du fichier non conforme au manifeste : ' + file.size + ' octets.');
+  if (file.size !== expectedSourceBytes) throw new Error('Taille du fichier non conforme au manifeste de ' + dictionary.label + ' : ' + file.size + ' octets reçus, ' + expectedSourceBytes + ' attendus (' + (compressed ? 'Zstandard' : 'SQLite') + ').');
   const fileName = 'climat-v5-ios-preview-dict-' + (dictionaryId === 'resolutions' ? 'resolutions-pocket-v1' : dictionaryId) + '.sqlite';
   const root = await getRoot();
   let existing = null, resumeBytes = 0;
