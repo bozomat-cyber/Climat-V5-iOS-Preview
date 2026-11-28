@@ -206,14 +206,19 @@ export function getDictionarySources(db, dictionary, entryId) {
   return db.selectObjects('SELECT fs.entry_id,fs.field_key,fs.source_id,fs.excerpt,fs.consulted_at,s.name,s.source_kind,s.url,s.bibliographic_reference FROM field_sources fs LEFT JOIN sources s ON s.id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_key,fs.source_id', [entryId]);
 }
 
+const anatomyTarget = (type) => ({pathologies:'pathologies',emotions:'emotions',emotion:'emotions',memoires:'memoires-transgenerationnelles',memoire:'memoires-transgenerationnelles',conflits:'conflits',conflit:'conflits','conflit_associé':'conflits',prenoms:'prenoms',prenoms_rechercher:'prenoms'})[type] || 'unknown';
+function anatomyRelation(row) {
+  return {...row,sourceDictionary:row.direction==='out'?'anatomie':'unknown',targetDictionary:row.direction==='out'?anatomyTarget(row.relation_type):'anatomie',sourceId:id(row.entry_id),targetId:id(row.related_entry_id)};
+}
+
 export function getOutgoingRelations(db, dictionary, entryId) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT * FROM relations WHERE source_entry_id=? ORDER BY target_dictionary,target_entry_id,relation_type', [entryId])
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary), targetDictionary: normalizeCode(row.target_dictionary), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id) }));
   }
   if (dictionary.id === 'anatomie') {
-    return db.selectObjects('SELECT * FROM relations WHERE owner_entry_id=? OR entry_id=? ORDER BY ordinal', [entryId, entryId])
-      .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.owner_entry_id || row.entry_id), targetId: id(row.related_entry_id) }));
+    return db.selectObjects('SELECT * FROM relations WHERE direction=\'out\' AND (owner_entry_id=? OR entry_id=?) ORDER BY ordinal', [entryId, entryId])
+      .map(anatomyRelation);
   }
   const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE entry_id=? ORDER BY relation_type,related_entry_id', [entryId])
     .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' }));
@@ -238,8 +243,8 @@ export function findIncomingFromDictionary(db, sourceDictionary, targetDictionar
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary), targetDictionary: normalizeCode(row.target_dictionary), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id) }));
   }
   if (sourceDictionary.id === 'anatomie') {
-    if (sourceDictionary.id !== targetDictionary.id) return [];
-    return getIncomingRelations(db, sourceDictionary, targetId);
+    if (targetDictionary.id === 'anatomie') return getIncomingRelations(db, sourceDictionary, targetId);
+    return db.selectObjects('SELECT * FROM relations WHERE direction=\'out\' AND related_entry_id=?', [targetId]).map(anatomyRelation).filter(row => row.targetDictionary === targetDictionary.id);
   }
   const rows = [];
   const hasExternal = inspectTables(db).has('multibase_external_relations');
@@ -271,8 +276,8 @@ export function getIncomingRelations(db, dictionary, entryId) {
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary), targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id) }));
   }
   if (dictionary.id === 'anatomie') {
-    return db.selectObjects('SELECT * FROM relations WHERE related_entry_id=? ORDER BY owner_entry_id,ordinal', [entryId])
-      .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.owner_entry_id || row.entry_id), targetId: id(entryId) }));
+    return db.selectObjects('SELECT * FROM relations WHERE direction=\'in\' AND related_entry_id=? ORDER BY owner_entry_id,ordinal', [entryId])
+      .map(anatomyRelation);
   }
   return db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE related_entry_id=? ORDER BY entry_id', [entryId])
     .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' }));
