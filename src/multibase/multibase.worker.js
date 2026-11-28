@@ -12,6 +12,9 @@ let sqlite3;
 let activeDb = null;
 let activeId = null;
 let activeFile = null;
+let resolutionPool;
+let activeValidation;
+let activeBytes;
 
 async function ensureSQLite() {
   if (!sqliteReady) {
@@ -54,7 +57,7 @@ async function closeActive() {
 async function openDictionary(dictionaryId) {
   const dictionary = dictionaryFor(dictionaryId);
   const fileName = fileNameFor(dictionaryId);
-  if (activeId === dictionaryId && activeDb?.isOpen()) return { db: activeDb, dictionary, fileName };
+  if (activeId === dictionaryId && activeDb?.isOpen()) return { db: activeDb, dictionary, fileName, validation: activeValidation, bytes: activeBytes };
   await closeActive();
   const root = await rootDirectory();
   const handle = await root.getFileHandle(fileName);
@@ -63,10 +66,31 @@ async function openDictionary(dictionaryId) {
   const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
   if (header !== 'SQLite format 3\u0000') throw new Error('L’en-tête du fichier ne correspond pas à SQLite.');
   await ensureSQLite();
-  const db = new sqlite3.oo1.OpfsDb('/' + fileName, 'c');
+  let db;
+  if (typeof sqlite3.oo1.OpfsDb === 'function') {
+    db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
+  } else {
+    if (dictionaryId !== 'resolutions') throw new Error('Ce pilote SAHPOOL est réservé à Résolutions.');
+    if (typeof sqlite3.installOpfsSAHPoolVfs !== 'function') throw new Error('SAHPOOL indisponible.');
+    if (file.size !== dictionary.sqliteBytes) throw new Error('SQLite Résolutions incomplète.');
+    resolutionPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-resolutions-pilot-v1',directory:'.climat-resolutions-pilot-v1',initialCapacity:4});
+    const logical = '/resolutions-' + dictionary.sqliteSha256 + '.sqlite';
+    if (!resolutionPool.getFileNames().includes(logical)) {
+      let offset = 0;
+      await resolutionPool.importDb(logical, async () => {
+        if (offset >= file.size) return undefined;
+        const end = Math.min(file.size, offset + 1024*1024);
+        const chunk = new Uint8Array(await file.slice(offset,end).arrayBuffer());
+        offset = end;
+        return chunk;
+      });
+      if (offset !== file.size) throw new Error('Import progressif incomplet.');
+    }
+    db = new resolutionPool.OpfsSAHPoolDb(logical, 'r');
+  }
   try {
     const validation = validateDictionaryDatabase(db, dictionary);
-    activeDb = db; activeId = dictionaryId; activeFile = fileName;
+    activeDb = db; activeId = dictionaryId; activeFile = fileName; activeValidation = validation; activeBytes = file.size;
     return { db, dictionary, fileName, validation, bytes: file.size };
   } catch (error) {
     try { db.close(); } catch { /* close failed database */ }
@@ -139,6 +163,17 @@ async function execute(type, payload = {}) {
   if (type === 'open') {
     const opened = await openDictionary(payload.dictionaryId);
     return { dictionary: opened.dictionary, entryCount: opened.validation.entryCount, bytes: opened.bytes, fileName: opened.fileName };
+  }
+  if (type === 'sizeReport') {
+    const {db} = await openDictionary(payload.dictionaryId);
+    const scalar = (sql) => db.selectValue(sql);
+    const pageSize = scalar('PRAGMA page_size');
+    const pageCount = scalar('PRAGMA page_count');
+    const freePages = scalar('PRAGMA freelist_count');
+    let objects = [], error = null;
+    try { objects = db.exec({sql:'SELECT name, sum(pgsize) AS bytes FROM dbstat GROUP BY name ORDER BY bytes DESC LIMIT 30',rowMode:'object',returnValue:'resultRows'}); }
+    catch(e) { error = String(e.message || e); }
+    return {pageSize,pageCount,freePages,objects,error};
   }
   if (type === 'close') { await closeActive(); return { closed: true }; }
   if (type === 'search') return searchOne(payload.dictionaryId, payload.term || '', payload.limit, payload.offset);
