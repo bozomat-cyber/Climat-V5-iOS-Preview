@@ -40,7 +40,7 @@ const dictionaryFor = (dictionaryId) => {
   if (!dictionary) throw new Error('Dictionnaire inconnu : ' + dictionaryId);
   return dictionary;
 };
-const fileNameFor = (dictionaryId) => 'climat-v5-ios-preview-dict-' + dictionaryId + '.sqlite';
+const fileNameFor = (dictionaryId) => 'climat-v5-ios-preview-dict-' + (dictionaryId === 'resolutions' ? 'resolutions-pocket-v1' : dictionaryId) + '.sqlite';
 
 async function rootDirectory() {
   if (!navigator.storage?.getDirectory) throw new Error('OPFS n’est pas disponible dans ce navigateur.');
@@ -102,9 +102,10 @@ async function listInstalled() {
   const root = await rootDirectory();
   const installed = new Map();
   for await (const [name, handle] of root.entries()) {
-    const match = /^climat-v5-ios-preview-dict-([a-z-]+)\.sqlite$/.exec(name);
+    const match = /^climat-v5-ios-preview-dict-([a-z0-9-]+)\.sqlite$/.exec(name);
     if (!match || handle.kind !== 'file') continue;
-    const dictionaryId = match[1];
+    if (match[1] === 'resolutions') continue;
+    const dictionaryId = match[1] === 'resolutions-pocket-v1' ? 'resolutions' : match[1];
     const dictionary = DICTIONARIES.find((item) => item.id === dictionaryId);
     if (!dictionary) continue;
     const file = await handle.getFile();
