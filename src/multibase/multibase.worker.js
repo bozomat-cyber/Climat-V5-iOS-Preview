@@ -13,6 +13,7 @@ let activeDb = null;
 let activeId = null;
 let activeFile = null;
 let resolutionPool;
+let lettersPool;
 let activeValidation;
 let activeBytes;
 
@@ -82,14 +83,16 @@ async function openDictionary(dictionaryId) {
   if (typeof sqlite3.oo1.OpfsDb === 'function') {
     db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
   } else {
-    if (dictionaryId !== 'resolutions') throw new Error('Ce pilote SAHPOOL est réservé à Résolutions.');
+    if (!['resolutions','lettres'].includes(dictionaryId)) throw new Error('SAHPOOL non activé pour ce dictionnaire.');
     if (typeof sqlite3.installOpfsSAHPoolVfs !== 'function') throw new Error('SAHPOOL indisponible.');
-    if (file.size !== dictionary.sqliteBytes) throw new Error('SQLite Résolutions incomplète.');
-    resolutionPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-resolutions-pilot-v1',directory:'.climat-resolutions-pilot-v1',initialCapacity:4});
-    const logical = '/resolutions-' + dictionary.sqliteSha256 + '.sqlite';
-    if (!resolutionPool.getFileNames().includes(logical)) {
+    if (file.size !== dictionary.sqliteBytes) throw new Error('SQLite incomplète.');
+    const pool = dictionaryId === 'resolutions'
+      ? (resolutionPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-resolutions-pilot-v1',directory:'.climat-resolutions-pilot-v1',initialCapacity:4}))
+      : (lettersPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-lettres-pocket-v1',directory:'.climat-lettres-pocket-v1',initialCapacity:4}));
+    const logical = '/' + dictionaryId + '-' + dictionary.sqliteSha256 + '.sqlite';
+    if (!pool.getFileNames().includes(logical)) {
       let offset = 0;
-      await resolutionPool.importDb(logical, async () => {
+      await pool.importDb(logical, async () => {
         if (offset >= file.size) return undefined;
         const end = Math.min(file.size, offset + 1024*1024);
         const chunk = new Uint8Array(await file.slice(offset,end).arrayBuffer());
@@ -98,7 +101,7 @@ async function openDictionary(dictionaryId) {
       });
       if (offset !== file.size) throw new Error('Import progressif incomplet.');
     }
-    db = new resolutionPool.OpfsSAHPoolDb(logical, 'w');
+    db = new pool.OpfsSAHPoolDb(logical, 'w');
   }
   try {
     const validation = validateDictionaryDatabase(db, dictionary);
@@ -170,7 +173,7 @@ async function deleteDictionary(dictionaryId) {
   const names = [fileNameFor(dictionaryId)];
   if (dictionaryId === 'resolutions') names.push('climat-v5-ios-preview-dict-resolutions.sqlite');
   const targets = new Set(names.flatMap(name => ['', '-journal', '-wal', '-shm'].map(suffix => name + suffix)));
-  const poolName = dictionaryId === 'resolutions' ? '.climat-resolutions-pilot-v1' : null;
+  const poolName = dictionaryId === 'resolutions' ? '.climat-resolutions-pilot-v1' : dictionaryId === 'lettres' ? '.climat-lettres-pocket-v1' : null;
   async function measure(dir, scoped = false) {
     let bytes = 0;
     for await (const [name, handle] of dir.entries()) {
@@ -191,6 +194,10 @@ async function deleteDictionary(dictionaryId) {
       resolutionPool = undefined;
     }
     await remove('.climat-resolutions-pilot-v1', true);
+  }
+  if (dictionaryId === 'lettres') {
+    if (lettersPool) { await lettersPool.removeVfs(); lettersPool = undefined; }
+    await remove('.climat-lettres-pocket-v1', true);
   }
   for (const name of targets) await remove(name);
   const afterBytes = await measure(root);
