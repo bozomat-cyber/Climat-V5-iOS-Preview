@@ -111,6 +111,9 @@ export function getDictionaryEntry(db, dictionary, entryId) {
       [entryId, code]
     ).map((field) => ({ ...field, hasRow: Boolean(field.has_row) }));
   }
+  if (dictionary.id === 'emotions') {
+    fields = fields.map(field => field.field_key === 'definition' ? { ...field, label: 'Décodage' } : field);
+  }
   return { entry: { ...entry, id: id(entry.id), dictionary_code: dictionary.id }, fields };
 }
 
