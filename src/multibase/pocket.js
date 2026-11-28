@@ -392,7 +392,7 @@ function renderInstallRow(dictionary, record) {
         const lines = ['Taille SQLite : ' + formatBytes(report.pageSize * report.pageCount),
           'Pages libres : ' + formatBytes(report.pageSize * report.freePages),
           ...report.objects.map(x => x.name + ' : ' + formatBytes(x.bytes))];
-        if (report.metadata?.length) lines.push('Métadonnées les plus lourdes :', ...report.metadata.map(x=>x.key+' : '+(x.bytes/1048576).toFixed(2)+' Mio'));
+        if (report.metadata?.length) lines.push('Métadonnées les plus lourdes :', ...report.metadata.map(x=>x.key+' : '+formatBytes(x.bytes)));
         if (report.metadataError) lines.push(report.metadataError);
         if (report.error) lines.push('Détail des tables indisponible : ' + report.error);
         statusMessage($('#install-message'), lines.join(' | '));
@@ -412,7 +412,7 @@ function renderInstallRow(dictionary, record) {
       const buttons = [...document.querySelectorAll('.install-row button')];
       buttons.forEach(b => b.disabled = true);
       try {
-        await rpc('deleteDictionary', {dictionaryId:dictionary.id});
+        const deletion = await rpc('deleteDictionary', {dictionaryId:dictionary.id});
         const db = await idb;
         await new Promise((resolve,reject) => {
           const tx = db.transaction('dictionaries','readwrite');
@@ -422,7 +422,7 @@ function renderInstallRow(dictionary, record) {
           tx.onabort = () => reject(tx.error || new Error('Suppression du registre interrompue.'));
         });
         if (currentDictionary?.id === dictionary.id) { currentDictionary = null; currentEntry = null; currentFields = []; routeStack = []; }
-        statusMessage($('#install-message'), dictionary.label + ' : données locales supprimées.');
+        statusMessage($('#install-message'), dictionary.label + ' : données locales supprimées. Fichiers OPFS supprimés : ' + formatBytes(deletion.removedBytes) + ' (volume logique, hors surcoût du navigateur).');
       } catch(error) {
         statusMessage($('#install-message'), 'Suppression incomplète : ' + error.message, true);
       } finally {
