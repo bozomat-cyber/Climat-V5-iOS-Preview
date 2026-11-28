@@ -1,5 +1,6 @@
 import './pocket.css';
 import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes } from './catalog.js';
+import { discardRejectedNewInstall } from './install-safety.js';
 import { OpfsSyncWriter } from '../opfs-sync-writer.js';
 import { pumpZstdFile } from '../zstd-file-pump.js';
 import { createSQLiteHeaderValidator } from '../sqlite-header.js';
@@ -411,6 +412,7 @@ async function installSelectedFile(file, dictionaryId) {
   let sqliteHash = sha256.create();
   const header = createSQLiteHeaderValidator();
   let opened = false;
+  let validatedOutput = false;
   let lastUi = 0;
   const compareAndWrite = async (chunk) => {
     sqliteHash.update(chunk);
@@ -453,9 +455,18 @@ async function installSelectedFile(file, dictionaryId) {
         await compareAndWrite(bytes);
       }
     }
-    if (inputBytes !== expectedSourceBytes || bytesToHex(inputHash.digest()) !== expectedSourceSha) throw new Error('L’empreinte du fichier sélectionné ne correspond pas au manifeste.');
-    if (outputBytes !== dictionary.sqliteBytes || bytesToHex(sqliteHash.digest()) !== dictionary.sqliteSha256) throw new Error('La SQLite décompressée ne correspond pas au manifeste.');
-    if (!header.valid) throw new Error('La signature SQLite est invalide.');
+    const inputHashActual = bytesToHex(inputHash.digest());
+    if (inputBytes !== expectedSourceBytes || inputHashActual !== expectedSourceSha) {
+      throw new Error(dictionary.label + ' · étape archive : taille attendue ' + expectedSourceBytes + ' octets, obtenue ' + inputBytes +
+        ' ; SHA-256 attendue ' + expectedSourceSha + ', calculée ' + inputHashActual + '.');
+    }
+    const sqliteHashActual = bytesToHex(sqliteHash.digest());
+    if (outputBytes !== dictionary.sqliteBytes || sqliteHashActual !== dictionary.sqliteSha256) {
+      throw new Error(dictionary.label + ' · étape SQLite décompressée : taille attendue ' + dictionary.sqliteBytes + ' octets, obtenue ' + outputBytes +
+        ' ; SHA-256 attendue ' + dictionary.sqliteSha256 + ', calculée ' + sqliteHashActual + '.');
+    }
+    if (!header.valid) throw new Error(dictionary.label + ' · étape signature SQLite : en-tête SQLite invalide.');
+    validatedOutput = true;
     await writer.close(); opened = false;
     const validation = await rpc('open', { dictionaryId });
     if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
@@ -465,7 +476,15 @@ async function installSelectedFile(file, dictionaryId) {
     renderDictionaryCards(); await renderInstallList();
     statusMessage($('#install-message'), dictionary.label + ' est installé et vérifié.');
   } catch (error) {
-    if (opened) { try { await writer.abort(); } catch { /* partial data is retained for retry */ } }
+    if (opened) { try { await writer.abort(); } catch { /* preserve an interrupted write for safe recovery */ } }
+    // Remove only a newly-created, uninstalled file rejected by validation.
+    // Existing OPFS files and any hash-validated SQLite are never removed here.
+    await discardRejectedNewInstall(root, fileName, {
+      existedBefore: Boolean(existing),
+      verifiedOutput: validatedOutput,
+      installedRecord: installed.some((x) => x.id === dictionaryId),
+      onCleanupError: (cleanupError) => console.warn('Nettoyage du SQLite temporaire impossible', cleanupError)
+    });
     $('#install-progress').hidden = true;
     throw error;
   }
