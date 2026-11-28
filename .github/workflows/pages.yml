@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CLIMAT_BASE_URL: /Climat-V5-iOS-Preview/
-      COMMIT_REF: a0bef411fe7d9ef97d66e4aed023fae4ad49dc07
+      COMMIT_REF: 55d56d1f7ed1e9547bce26a0beb1c24545aae42a
     steps:
       - uses: actions/checkout@v4
         with:
