@@ -76,3 +76,24 @@ progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-colo
 .pocket-footer{position:fixed;bottom:0;left:0;right:0;min-height:calc(48px + env(safe-area-inset-bottom));padding:10px max(16px,env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-right));display:flex;justify-content:space-between;gap:8px;background:rgba(233,229,218,.97);border-top:1px solid #d6d1c4;color:#697068;font-size:11px;z-index:4}
 .pocket-footer span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(min-width:620px){.dictionary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.pocket-main{padding-top:38px}.dictionary-card{min-height:128px}}
+
+/* Reading layout: keep native hidden semantics even on flex containers. */
+[hidden]{display:none!important}
+.pocket-topbar{height:54px;background:#e9e5da}
+.pocket-footer{background:#e9e5da;min-height:calc(34px + env(safe-area-inset-bottom));padding-top:7px;padding-bottom:calc(7px + env(safe-area-inset-bottom))}
+.entry-head{display:block;margin:6px 0 16px}
+.entry-head h1{font-size:clamp(25px,6vw,36px);line-height:1.18}
+.entry-head .pocket-secondary{display:block;margin:12px 0 0 auto;font-size:13px;padding:8px 12px}
+.field-card summary,.pocket-panel summary,.relation-panel h2{color:#405b49;font-family:inherit;font-size:16px;font-weight:700}
+.field-content{font-size:15px;line-height:1.65}
+.field-content p{margin:0 0 12px}
+.source-item{font-size:14px;line-height:1.55}
+.source-item>strong{display:block;margin-bottom:4px}
+.source-excerpt{margin:10px 0;font-style:italic}
+.source-details{margin-top:10px;border-top:1px solid #dedbd1;padding-top:10px}
+.source-details summary{font-size:13px}
+.source-detail{padding:5px 0 5px 8px;border-left:1px solid #dedbd1;font-size:12px}
+.relation-row strong,.relation-row small{display:block}
+.relation-row small{margin-top:4px}
+.relation-panel .pocket-muted{margin-bottom:0}
+.edit-field{min-height:200px}
