@@ -86,7 +86,7 @@ async function openDictionary(dictionaryId) {
       });
       if (offset !== file.size) throw new Error('Import progressif incomplet.');
     }
-    db = new resolutionPool.OpfsSAHPoolDb(logical, 'r');
+    db = new resolutionPool.OpfsSAHPoolDb(logical, 'w');
   }
   try {
     const validation = validateDictionaryDatabase(db, dictionary);
