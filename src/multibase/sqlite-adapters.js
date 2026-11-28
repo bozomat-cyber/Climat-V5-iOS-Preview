@@ -239,12 +239,13 @@ export function findIncomingFromDictionary(db, sourceDictionary, targetDictionar
     return getIncomingRelations(db, sourceDictionary, targetId);
   }
   const rows = [];
+  const hasExternal = inspectTables(db).has('multibase_external_relations');
   if (sourceDictionary.id === targetDictionary.id) {
-    rows.push(...db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE related_entry_id=? ORDER BY entry_id', [targetId])
+    rows.push(...db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE related_entry_id=?' + (hasExternal ? ' AND NOT EXISTS (SELECT 1 FROM multibase_external_relations e WHERE e.source_table=\'entry_links\' AND e.source_rowid=entry_links.rowid)' : '') + ' ORDER BY entry_id', [targetId])
       .map((row) => ({ ...row, sourceDictionary: sourceDictionary.id, targetDictionary: targetDictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' })));
   }
-  if (inspectTables(db).has('multibase_external_relations')) {
-    rows.push(...db.selectObjects('SELECT * FROM multibase_external_relations WHERE source_dictionary_code=? AND target_dictionary_code=? AND target_entry_id=? ORDER BY source_entry_id,relation_type', [sourceCode, targetCode, targetId])
+  if (hasExternal) {
+    rows.push(...db.selectObjects('SELECT * FROM multibase_external_relations WHERE target_dictionary_code=? AND target_entry_id=? ORDER BY source_entry_id,relation_type', [targetCode, targetId])
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary_code), targetDictionary: normalizeCode(row.target_dictionary_code), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: row.source_table || 'multibase_external_relations' })));
   }
   if (['prenoms', 'manifestes'].includes(sourceDictionary.id)) {
