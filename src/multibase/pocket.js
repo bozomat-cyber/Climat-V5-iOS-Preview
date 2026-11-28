@@ -406,7 +406,10 @@ async function installSelectedFile(file, dictionaryId) {
   } catch (error) { if (error.name !== 'NotFoundError') throw error; }
   if (resumeBytes && !compressed && !(await prefixMatches(file, existing, resumeBytes))) throw new Error('La reprise ne correspond pas au fichier local déjà écrit.');
   const writer = new OpfsSyncWriter();
-  let outputBytes = resumeBytes;
+  // Count bytes in the decoded input stream from zero. The writer itself starts
+  // at resumeBytes; mixing the file position with the stream offset duplicates
+  // the prior partial output in the final size (e.g. exactly 2x after retry).
+  let outputBytes = 0;
   let inputBytes = 0;
   let inputHash = sha256.create();
   let sqliteHash = sha256.create();
