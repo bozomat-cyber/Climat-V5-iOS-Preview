@@ -17,6 +17,7 @@ let lettersPool;
 let memoiresPool;
 let emotionsPool;
 let conflitsPool;
+let anatomiePool;
 let activeValidation;
 let activeBytes;
 
@@ -86,7 +87,7 @@ async function openDictionary(dictionaryId) {
   if (typeof sqlite3.oo1.OpfsDb === 'function') {
     db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
   } else {
-    if (!['resolutions','lettres','memoires-transgenerationnelles','emotions','conflits'].includes(dictionaryId)) throw new Error('SAHPOOL non activé pour ce dictionnaire.');
+    if (!['resolutions','lettres','memoires-transgenerationnelles','emotions','conflits','anatomie'].includes(dictionaryId)) throw new Error('SAHPOOL non activé pour ce dictionnaire.');
     if (typeof sqlite3.installOpfsSAHPoolVfs !== 'function') throw new Error('SAHPOOL indisponible.');
     if (file.size !== dictionary.sqliteBytes) throw new Error('SQLite incomplète.');
     const pool = dictionaryId === 'resolutions'
@@ -94,7 +95,8 @@ async function openDictionary(dictionaryId) {
       : dictionaryId === 'lettres' ? (lettersPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-lettres-pocket-v1',directory:'.climat-lettres-pocket-v1',initialCapacity:4}))
       : dictionaryId === 'memoires-transgenerationnelles' ? (memoiresPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-memoires-pocket-v1',directory:'.climat-memoires-pocket-v1',initialCapacity:4}))
       : dictionaryId === 'emotions' ? (emotionsPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-emotions-pocket-v1',directory:'.climat-emotions-pocket-v1',initialCapacity:4}))
-      : (conflitsPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-conflits-pocket-v1',directory:'.climat-conflits-pocket-v1',initialCapacity:4}));
+      : dictionaryId === 'conflits' ? (conflitsPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-conflits-pocket-v1',directory:'.climat-conflits-pocket-v1',initialCapacity:4}))
+      : (anatomiePool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-anatomie-pocket-v1',directory:'.climat-anatomie-pocket-v1',initialCapacity:4}));
     const logical = '/' + dictionaryId + '-' + dictionary.sqliteSha256 + '.sqlite';
     if (!pool.getFileNames().includes(logical)) {
       let offset = 0;
@@ -184,7 +186,7 @@ async function deleteDictionary(dictionaryId) {
   const names = [fileNameFor(dictionaryId)];
   if (dictionaryId === 'resolutions') names.push('climat-v5-ios-preview-dict-resolutions.sqlite');
   const targets = new Set(names.flatMap(name => ['', '-journal', '-wal', '-shm'].map(suffix => name + suffix)));
-  const poolName = dictionaryId === 'resolutions' ? '.climat-resolutions-pilot-v1' : dictionaryId === 'lettres' ? '.climat-lettres-pocket-v1' : dictionaryId === 'memoires-transgenerationnelles' ? '.climat-memoires-pocket-v1' : dictionaryId === 'emotions' ? '.climat-emotions-pocket-v1' : dictionaryId === 'conflits' ? '.climat-conflits-pocket-v1' : null;
+  const poolName = dictionaryId === 'resolutions' ? '.climat-resolutions-pilot-v1' : dictionaryId === 'lettres' ? '.climat-lettres-pocket-v1' : dictionaryId === 'memoires-transgenerationnelles' ? '.climat-memoires-pocket-v1' : dictionaryId === 'emotions' ? '.climat-emotions-pocket-v1' : dictionaryId === 'conflits' ? '.climat-conflits-pocket-v1' : dictionaryId === 'anatomie' ? '.climat-anatomie-pocket-v1' : null;
   async function measure(dir, scoped = false) {
     let bytes = 0;
     for await (const [name, handle] of dir.entries()) {
@@ -221,6 +223,10 @@ async function deleteDictionary(dictionaryId) {
   if (dictionaryId === 'conflits') {
     if (conflitsPool) { await conflitsPool.removeVfs(); conflitsPool = undefined; }
     await remove('.climat-conflits-pocket-v1', true);
+  }
+  if (dictionaryId === 'anatomie') {
+    if (anatomiePool) { await anatomiePool.removeVfs(); anatomiePool = undefined; }
+    await remove('.climat-anatomie-pocket-v1', true);
   }
   for (const name of targets) await remove(name);
   const afterBytes = await measure(root);
