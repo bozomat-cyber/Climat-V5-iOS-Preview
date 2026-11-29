@@ -1,0 +1,40 @@
+name: iOS editorial integration preflight
+on:
+  push:
+    branches: [ios-editorial-integration-20261129]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Verify editorial catalog
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {DICTIONARIES,TOTAL_SQLITE_BYTES,TOTAL_ARCHIVE_BYTES} from './src/multibase/catalog.js';
+          assert.equal(DICTIONARIES.length,9);
+          assert.equal(new Set(DICTIONARIES.map(d=>d.id)).size,9);
+          assert.equal(DICTIONARIES.reduce((s,d)=>s+d.entries,0),53111);
+          assert.equal(TOTAL_SQLITE_BYTES,628801536);
+          assert.equal(TOTAL_ARCHIVE_BYTES,57730767);
+          for(const d of DICTIONARIES){
+            assert.match(d.sqliteSha256,/^[a-f0-9]{64}$/);
+            assert.match(d.archiveSha256,/^[a-f0-9]{64}$/);
+            assert.match(d.downloadUrl,/editorial|final-candidate/);
+          }
+          JS
+      - name: Run application regression tests
+        run: npm run test:preflight
+      - name: Build application
+        if: always()
+        run: npm run build
+      - name: Verify multibase build
+        if: always()
+        run: npm run test:multibase-build
