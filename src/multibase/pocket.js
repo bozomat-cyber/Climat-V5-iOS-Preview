@@ -206,12 +206,13 @@ function renderField(field) {
     const value = formatValue(raw);
     if (currentDictionary?.id === 'anatomie' && !editMode) {
       const headings = new Set(['Définition anatomique','Fonction biologique','Localisation / latéralité','Décodage symbolique / Explication du décodage']);
+      const documentary = [];
       for (const line of value.split(/\n/)) {
         if (!line.trim()) continue;
         if (line.trim() === 'Reprise historique CliMat V4 — sources primaires non revalidées dans cette intégration.') {
           const provenance = el('details', 'source-details');
           provenance.append(el('summary', '', 'Provenance et statut documentaire'), el('p', '', line.trim()));
-          content.append(provenance);
+          documentary.push(provenance);
         } else if (headings.has(line.trim().replace(/:$/, ''))) {
           const heading = el('h4', '', line.trim().replace(/:$/, ''));
           heading.style.margin = '1em 0 .35em';
@@ -219,11 +220,12 @@ function renderField(field) {
         } else if (/^\[Source historique V3\.46\.3\s*:.*\]$/.test(line.trim())) {
           const ref = el('details', 'source-details');
           ref.append(el('summary', '', 'Référence historique V3.46.3'), el('p', '', line));
-          content.append(ref);
+          documentary.push(ref);
         } else {
           content.append(el('p', '', line));
         }
       }
+      content.append(...documentary);
     } else {
       for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
     }
@@ -243,13 +245,35 @@ function renderSources(rows) {
     }
   }
   if (!rows.length) { root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.')); return; }
+  const groups = new Map();
   for (const row of rows) {
+    const json = row.source_json || row.source_ref_json;
+    let source = {};
+    if (typeof json === 'string') { try { source = JSON.parse(json) || {}; } catch {} }
+    const name = row.name || row.source_name || source.name || source.title || source.label || 'Source documentaire';
+    const url = row.url || row.source_url || source.url || source.source_url || '';
+    const kind = row.source_kind || source.source_kind || source.kind || '';
+    const key = JSON.stringify([name, url, kind, row.source_id || source.source_id || '']);
+    if (!groups.has(key)) groups.set(key, {name, url, kind, rows: []});
+    groups.get(key).rows.push(row);
+  }
+  for (const group of groups.values()) {
+    const wrapper = el('details', 'source-item');
+    const summary = el('summary');
+    const name = el('em', '', group.name);
+    summary.append(name);
+    wrapper.append(summary);
+    wrapper.style.overflowWrap = 'anywhere';
+    root.append(wrapper);
+    for (const row of group.rows) {
     const item = el('div', 'source-item');
+    const field = currentFields.find(f => f.field_key === row.field_key);
+    if (row.field_key) item.append(el('small', '', field?.label || row.field_key));
     const json = row.source_json || row.source_ref_json;
     let source = {};
     if (typeof json === 'string') { try { source = JSON.parse(json); } catch { source = { description: json }; } }
     const name = row.name || row.source_name || source.name || source.title || source.label || 'Source documentaire';
-    item.append(el('strong', '', name));
+    if (name !== group.name) item.append(el('em', '', name));
     const kind = row.source_kind || source.source_kind || source.kind;
     if (kind) item.append(el('div', '', kind));
     const excerpt = row.excerpt || source.excerpt || source.quote;
@@ -277,7 +301,7 @@ function renderSources(rows) {
     }
     const url = row.url || row.source_url || source.url || source.source_url;
     if (url && /^https?:\/\//i.test(url)) {
-      const link = el('a', '', url); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
+      const link = el('a', '', 'Consulter la source'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
     } else if (url) item.append(el('div', '', url));
     const ref = row.bibliographic_reference || source.bibliographic_reference || source.reference;
     if (ref) {
@@ -286,7 +310,8 @@ function renderSources(rows) {
       item.append(details);
     }
     item.style.overflowWrap = 'anywhere';
-    root.append(item);
+    wrapper.append(item);
+    }
   }
 }
 function renderRelations(node, rows, target = 'target') {
@@ -320,7 +345,7 @@ function renderRelations(node, rows, target = 'target') {
       if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
       else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
     }
-    left.append(el('small', 'relation-note', labelFor(dictId)));
+    if (endpointTitle || available) left.append(el('small', 'relation-note', labelFor(dictId)));
     if (relation.relation_type) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
     left.style.minWidth = '0';
     left.style.overflowWrap = 'anywhere';
