@@ -754,6 +754,7 @@ $('#dictionary-file').addEventListener('change', async () => {
   const file = $('#dictionary-file').files?.[0];
   if (!file || !installTarget) return;
   const target = installTarget; installTarget = null;
+  statusMessage($('#install-message'), 'Vérification du fichier…');
   const buttons = document.querySelectorAll('.install-row button'); buttons.forEach((button) => { button.disabled = true; });
   try {
     const install = () => installSelectedFile(file, target);
