@@ -1,0 +1,55 @@
+name: Validate complete iOS candidate without deployment
+on:
+  push:
+    branches: [ios-editorial-integration-20261129]
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.js'
+      - 'pocket.html'
+      - 'index.html'
+      - 'public/**'
+      - 'src/**'
+      - '.github/workflows/ios-candidate-build.yml'
+concurrency:
+  group: climat-v5-ios-candidate-build
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    env:
+      CLIMAT_BASE_URL: /Climat-V5-iOS-Preview/
+      COMMIT_REF: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+      - run: npm ci
+      - name: Check multibase worker syntax
+        run: |
+          node --check src/multibase/pocket.js
+          node --check src/multibase/multibase.worker.js
+          node --check src/multibase/sqlite-adapters.js
+      - name: Build static application
+        run: npm run build
+      - name: Verify namespaced iOS cache
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; import assert from 'node:assert/strict'; const sw=fs.readFileSync('dist/sw.js','utf8'); assert.match(sw,/const CACHE_PREFIX = 'climat-v5-ios-pocket-'/); assert.match(sw,/const CACHE_NAME = 'climat-v5-ios-pocket-[a-f0-9]{12}'/)"
+      - name: Prepare Pages root
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/climat-preview-pages"
+          cp -R dist/. "$RUNNER_TEMP/climat-preview-pages/"
+          cp dist/pocket.html "$RUNNER_TEMP/climat-preview-pages/index.html"
+          if find "$RUNNER_TEMP/climat-preview-pages" -type f | grep -E '\.(sqlite|sqlite3|db|zst)$'; then
+            echo "Documentary databases must not be published with the app." >&2
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/climat-preview-pages/index.html"
+          test -s "$RUNNER_TEMP/climat-preview-pages/assets/"*.wasm

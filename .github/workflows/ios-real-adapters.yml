@@ -1,0 +1,84 @@
+name: iOS real database adapter validation
+on:
+  push:
+    branches: [ios-editorial-integration-20261129]
+    paths: ['.github/workflows/ios-real-adapters.yml','src/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      CLIMAT_BASE_URL: /Climat-V5-iOS-Preview/
+      COMMIT_REF: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
+      - name: Exercise actual adapters against nine downloaded databases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import {DatabaseSync} from 'node:sqlite';
+          import {execFileSync} from 'node:child_process';
+          import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import {createHash} from 'node:crypto';
+          import assert from 'node:assert/strict';
+          import {DICTIONARIES} from './src/multibase/catalog.js';
+          import * as a from './src/multibase/sqlite-adapters.js';
+          import {discardRejectedNewInstall} from './src/multibase/install-safety.js';
+          import {createSQLiteHeaderValidator} from './src/sqlite-header.js';
+          const removed=[];
+          const root={removeEntry:async n=>removed.push(n)};
+          assert.equal(await discardRejectedNewInstall(root,'existing',{existedBefore:true}),false);
+          assert.equal(await discardRejectedNewInstall(root,'new'),true);
+          assert.deepEqual(removed,['new']);
+          const results=[];
+          for(const d of DICTIONARIES){
+            const dir=mkdtempSync(join(tmpdir(),'climat-'));
+            let raw;
+            try{
+              const name=d.downloadUrl.split('/').pop(),tag=d.downloadUrl.split('/').at(-2);
+              execFileSync('gh',['release','download',tag,'--repo','bozomat-cyber/CliMat-V5-Automatisation','--pattern',name,'--dir',dir],{stdio:'inherit'});
+              const file=join(dir,'test.sqlite');
+              execFileSync('zstd',['-d',join(dir,name),'-o',file],{stdio:'inherit'});
+              assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),d.sqliteSha256);
+              const h=createSQLiteHeaderValidator();assert.equal(h.push(readFileSync(file).subarray(0,16)),true);
+              raw=new DatabaseSync(file);
+              const db={
+                selectObjects:(q,p=[])=>raw.prepare(q).all(...p),
+                selectObject:(q,p=[])=>raw.prepare(q).get(...p)??null,
+                selectArrays:(q,p=[])=>raw.prepare(q).all(...p).map(Object.values),
+                selectValues:(q,p=[])=>raw.prepare(q).all(...p).map(r=>Object.values(r)[0]),
+                selectValue:(q,p=[])=>Object.values(raw.prepare(q).get(...p)??{})[0],
+                exec:q=>raw.exec(q),
+                prepare:q=>{let p=[];const st=raw.prepare(q);return {bind:v=>p=v,step:()=>st.run(...p),finalize:()=>{}};},
+                transaction:f=>{raw.exec('BEGIN');try{f();raw.exec('COMMIT')}catch(e){raw.exec('ROLLBACK');throw e;}}
+              };
+              a.validateDictionaryDatabase(db,d);
+              const page=a.searchDictionary(db,d,'',10);
+              assert.ok(page.rows.length);
+              const row=page.rows[0],entry=a.getDictionaryEntry(db,d,row.id);
+              assert.ok(entry.fields.length);
+              a.searchDictionary(db,d,row.title,10);
+              a.getDictionarySources(db,d,row.id);
+              a.getOutgoingRelations(db,d,row.id);
+              a.getIncomingRelations(db,d,row.id);
+              a.editEntryTitle(db,d,row.id,'Test temporaire');
+              assert.equal(a.getDictionaryEntry(db,d,row.id).entry.title,'Test temporaire');
+              const field=entry.fields.find(f=>f.hasRow);
+              if(field){a.editFieldValue(db,d,row.id,field.field_key,'Test temporaire');assert.equal(a.getDictionaryEntry(db,d,row.id).fields.find(f=>f.field_key===field.field_key).content,'Test temporaire');}
+              results.push({id:d.id,status:'passed'});
+            }catch(e){results.push({id:d.id,status:'failed',error:String(e)});}
+            finally{raw?.close();rmSync(dir,{recursive:true,force:true});}
+          }
+          console.log(JSON.stringify(results,null,2));
+          assert.equal(results.filter(r=>r.status==='passed').length,9);
+          JS

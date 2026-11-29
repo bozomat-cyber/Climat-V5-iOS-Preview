@@ -108,10 +108,14 @@ function formatValue(value) {
   if (Array.isArray(value)) return value.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join('\n');
   return JSON.stringify(value, null, 2);
 }
+function displayTitle(value) {
+  const name = String(value || '(intitulé absent)');
+  return name.charAt(0).toLocaleUpperCase('fr') + name.slice(1);
+}
 function resultButton(row, onClick) {
   const button = el('button', 'pocket-result');
   const main = el('span', 'pocket-result-main');
-  main.append(el('strong', '', row.title || '(intitulé absent)'));
+  main.append(el('strong', '', displayTitle(row.title)));
   main.append(el('small', '', row.dictionaryName || labelFor(row.dictionaryCode)));
   button.append(main, el('span', 'result-arrow', '›'));
   button.addEventListener('click', onClick);
@@ -415,7 +419,7 @@ function renderEntry() {
     input.value = currentEntry.title || '';
     input.dataset.editTitle = 'true';
     title.append(input);
-  } else { const name = currentEntry.title || '(intitulé absent)'; title.textContent = currentDictionary?.id === 'anatomie' ? name.charAt(0).toLocaleUpperCase('fr') + name.slice(1) : name; }
+  } else { title.textContent = displayTitle(currentEntry.title); }
   const container = $('#entry-content');
   container.replaceChildren();
   const emptyFields = [];
@@ -454,12 +458,12 @@ $('#save-edit').addEventListener('click', async () => {
   try {
     let changed = false;
     const titleInput = document.querySelector('[data-edit-title]');
-    if (titleInput && titleInput.value !== String(currentEntry.title || '')) { await rpc('editTitle', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title: titleInput.value }); changed = true; }
+    if (titleInput && titleInput.value !== String(currentEntry.title || '')) { await markDictionaryModified(currentDictionary.id); await rpc('editTitle', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title: titleInput.value }); changed = true; }
     for (const input of document.querySelectorAll('.edit-field')) {
       const field = currentFields.find((item) => String(item.field_key) === input.dataset.fieldKey);
       if (!field) continue;
       const original = typeof field.content === 'string' ? field.content : formatValue(field.content);
-      if (input.value !== original) { await rpc('editField', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, fieldKey: input.dataset.fieldKey, value: input.value }); changed = true; }
+      if (input.value !== original) { await markDictionaryModified(currentDictionary.id); await rpc('editField', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, fieldKey: input.dataset.fieldKey, value: input.value }); changed = true; }
     }
     const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id });
     if (changed) await markDictionaryModified(currentDictionary.id);
