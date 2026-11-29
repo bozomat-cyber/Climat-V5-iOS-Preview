@@ -151,7 +151,7 @@ async function handleRequest(message) {
     let value;
     if (action === 'open') {
       fileName = String(message.fileName || '');
-      const resumableDictionaryFile = /^climat-v5-ios-preview-dict-(?:anatomie|resolutions|resolutions-pocket-v1|lettres|memoires-transgenerationnelles|emotions|conflits|pathologies|prenoms|manifestes)\.sqlite$/i.test(fileName);
+      const resumableDictionaryFile = /^climat-v5-ios-preview-dict-(?:anatomie|resolutions|resolutions-pocket-v1|lettres|memoires-transgenerationnelles|emotions|conflits|pathologies|prenoms|manifestes)\.sqlite(?:\.[a-f0-9]{64}\.part)?$/i.test(fileName);
       if (!/^climat-stage-[a-z0-9-]+\.sqlite$/i.test(fileName) && !resumableDictionaryFile) throw new Error('Nom de fichier OPFS temporaire invalide.');
       const requestedBlockBytes = message.writeBlockBytes === undefined ? WRITE_BLOCK_BYTES : Number(message.writeBlockBytes);
       if (!Number.isSafeInteger(requestedBlockBytes) || requestedBlockBytes < 256 * 1024 || requestedBlockBytes > 8 * 1024 * 1024) {
