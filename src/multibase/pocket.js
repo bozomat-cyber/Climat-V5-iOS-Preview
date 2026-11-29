@@ -233,6 +233,11 @@ function renderField(field) {
 function renderSources(rows) {
   const root = $('#entry-sources');
   root.replaceChildren();
+  if (currentDictionary?.id === 'anatomie') {
+    for (const field of currentFields.filter(f => /extraits sources/i.test(f.label || '') && f.content)) {
+      const details = renderField(field); details.open = false; root.append(details);
+    }
+  }
   if (!rows.length) { root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.')); return; }
   for (const row of rows) {
     const item = el('div', 'source-item');
@@ -271,7 +276,12 @@ function renderSources(rows) {
       const link = el('a', '', url); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
     } else if (url) item.append(el('div', '', url));
     const ref = row.bibliographic_reference || source.bibliographic_reference || source.reference;
-    if (ref) item.append(el('p', '', ref));
+    if (ref) {
+      const details = el('details', 'source-details');
+      details.append(el('summary', '', 'Référence bibliographique et métadonnées'), el('p', '', ref));
+      item.append(details);
+    }
+    item.style.overflowWrap = 'anywhere';
     root.append(item);
   }
 }
@@ -308,12 +318,20 @@ function renderRelations(node, rows, target = 'target') {
     }
     left.append(el('small', 'relation-note', labelFor(dictId)));
     if (relation.relation_type) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
-    if (relation.note) left.append(el('small', 'relation-note', relation.note));
+    left.style.minWidth = '0';
+    left.style.overflowWrap = 'anywhere';
+    if (!available) left.append(el('small', 'relation-note', 'Dictionnaire non installé'));
     row.append(left, el('span', 'result-arrow', available ? '›' : '…'));
     row.disabled = !available || !entryId;
     row.title = available ? (incoming ? 'Ouvrir la fiche source' : 'Ouvrir la fiche cible') : 'Dictionnaire non installé';
     if (available && entryId) row.addEventListener('click', () => { pushRoute(); void loadEntry(dictId, entryId, false); });
     node.append(row);
+    if (relation.note) {
+      const note = el('details', 'source-details');
+      note.style.overflowWrap = 'anywhere';
+      note.append(el('summary', '', 'Justification documentaire'), el('p', '', relation.note));
+      node.append(note);
+    }
   }
 }
 async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
@@ -353,6 +371,7 @@ function renderEntry() {
   container.replaceChildren();
   const emptyFields = [];
   for (const field of currentFields) {
+    if (!editMode && currentDictionary?.id === 'anatomie' && /extraits sources/i.test(field.label || '') && field.content) continue;
     if (!editMode && (!field.hasRow || field.content == null || formatValue(field.content).trim() === '')) { emptyFields.push(field); continue; }
     const details = renderField(field);
     details.open = true;
