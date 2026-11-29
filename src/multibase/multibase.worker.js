@@ -13,22 +13,37 @@ let sqlite3;
 let activeDb = null;
 let activeId = null;
 let activeFile = null;
-let resolutionPool;
-let lettersPool;
-let memoiresPool;
-let emotionsPool;
-let conflitsPool;
-let anatomiePool;
-const additionalPools = new Map();
-const additionalIds = ['pathologies','prenoms','manifestes'];
-const additionalPoolName = id => 'climat-' + id + '-pocket-v1';
-async function additionalPool(id) {
-  if (!additionalPools.has(id)) {
-    const name = additionalPoolName(id);
-    additionalPools.set(id, await sqlite3.installOpfsSAHPoolVfs({name,directory:'.'+name,initialCapacity:4}));
+const pools = new Map();
+const poolNames = {
+  resolutions: 'climat-resolutions-pilot-v1',
+  lettres: 'climat-lettres-pocket-v1',
+  'memoires-transgenerationnelles': 'climat-memoires-pocket-v1',
+  emotions: 'climat-emotions-pocket-v1',
+  conflits: 'climat-conflits-pocket-v1',
+  anatomie: 'climat-anatomie-pocket-v1',
+  pathologies: 'climat-pathologies-pocket-v1',
+  prenoms: 'climat-prenoms-pocket-v1',
+  manifestes: 'climat-manifestes-pocket-v1'
+};
+
+async function dictionaryPool(dictionaryId) {
+  const name = poolNames[dictionaryId];
+  if (!pools.has(dictionaryId)) {
+    pools.set(dictionaryId, await sqlite3.installOpfsSAHPoolVfs({ name, directory: '.' + name, initialCapacity: 4 }));
   }
-  return additionalPools.get(id);
+  return pools.get(dictionaryId);
 }
+
+async function existingDictionaryPool(root, dictionaryId) {
+  try {
+    await root.getDirectoryHandle('.' + poolNames[dictionaryId]);
+  } catch (error) {
+    if (error.name === 'NotFoundError') return null;
+    throw error;
+  }
+  return dictionaryPool(dictionaryId);
+}
+
 let activeValidation;
 let activeBytes;
 
@@ -94,24 +109,26 @@ async function openDictionary(dictionaryId) {
   const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
   if (header !== 'SQLite format 3\u0000') throw new Error('L’en-tête du fichier ne correspond pas à SQLite.');
   await ensureSQLite();
+  const record = await readInstallRecord(dictionaryId);
+  const version = record?.fileName === fileName ? installedDistribution(dictionary, record.sqliteSha256) : dictionary;
+  if (!version) throw new Error('Version locale inconnue.');
+  const logical = '/' + dictionaryId + '-' + version.sqliteSha256 + '.sqlite';
+  const supportsNative = typeof sqlite3.oo1.OpfsDb === 'function';
+  const supportsPool = typeof sqlite3.installOpfsSAHPoolVfs === 'function';
+  // An update can enable the native VFS on a browser that used SAHPOOL before.
+  // Reopen the verified installation in its existing pool to retain local edits.
+  const previousPool = supportsPool && record?.fileName === fileName
+    ? await existingDictionaryPool(root, dictionaryId)
+    : null;
   let db;
-  if (typeof sqlite3.oo1.OpfsDb === 'function') {
+  if (previousPool?.getFileNames().includes(logical)) {
+    db = new previousPool.OpfsSAHPoolDb(logical, 'w');
+  } else if (supportsNative) {
     db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
   } else {
-    if (!['resolutions','lettres','memoires-transgenerationnelles','emotions','conflits','anatomie',...additionalIds].includes(dictionaryId)) throw new Error('SAHPOOL non activé pour ce dictionnaire.');
-    if (typeof sqlite3.installOpfsSAHPoolVfs !== 'function') throw new Error('SAHPOOL indisponible.');
-    const record = dictionary.previousDistributions ? await readInstallRecord(dictionaryId) : null;
-    const version = record?.fileName === fileName ? installedDistribution(dictionary, record.sqliteSha256) : dictionary;
-    if (!version || file.size !== version.sqliteBytes) throw new Error('SQLite incomplète ou version locale inconnue.');
-    const pool = dictionaryId === 'resolutions'
-      ? (resolutionPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-resolutions-pilot-v1',directory:'.climat-resolutions-pilot-v1',initialCapacity:4}))
-      : dictionaryId === 'lettres' ? (lettersPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-lettres-pocket-v1',directory:'.climat-lettres-pocket-v1',initialCapacity:4}))
-      : dictionaryId === 'memoires-transgenerationnelles' ? (memoiresPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-memoires-pocket-v1',directory:'.climat-memoires-pocket-v1',initialCapacity:4}))
-      : dictionaryId === 'emotions' ? (emotionsPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-emotions-pocket-v1',directory:'.climat-emotions-pocket-v1',initialCapacity:4}))
-      : dictionaryId === 'conflits' ? (conflitsPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-conflits-pocket-v1',directory:'.climat-conflits-pocket-v1',initialCapacity:4}))
-      : additionalIds.includes(dictionaryId) ? await additionalPool(dictionaryId)
-      : (anatomiePool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-anatomie-pocket-v1',directory:'.climat-anatomie-pocket-v1',initialCapacity:4}));
-    const logical = '/' + dictionaryId + '-' + version.sqliteSha256 + '.sqlite';
+    if (!supportsPool) throw new Error('SAHPOOL indisponible.');
+    if (file.size !== version.sqliteBytes) throw new Error('SQLite incomplète.');
+    const pool = previousPool ?? await dictionaryPool(dictionaryId);
     if (!pool.getFileNames().includes(logical)) {
       let offset = 0;
       await pool.importDb(logical, async () => {
@@ -204,7 +221,7 @@ async function deleteDictionary(dictionaryId) {
   const names = [fileNameFor(dictionaryId)];
   if (dictionaryId === 'resolutions') names.push('climat-v5-ios-preview-dict-resolutions.sqlite');
   const targets = new Set(names.flatMap(name => ['', '-journal', '-wal', '-shm'].map(suffix => name + suffix)));
-  const poolName = dictionaryId === 'resolutions' ? '.climat-resolutions-pilot-v1' : dictionaryId === 'lettres' ? '.climat-lettres-pocket-v1' : dictionaryId === 'memoires-transgenerationnelles' ? '.climat-memoires-pocket-v1' : dictionaryId === 'emotions' ? '.climat-emotions-pocket-v1' : dictionaryId === 'conflits' ? '.climat-conflits-pocket-v1' : dictionaryId === 'anatomie' ? '.climat-anatomie-pocket-v1' : additionalIds.includes(dictionaryId) ? '.' + additionalPoolName(dictionaryId) : null;
+  const poolName = '.' + poolNames[dictionaryId];
   async function measure(dir, scoped = false) {
     let bytes = 0;
     for await (const [name, handle] of dir.entries()) {
@@ -218,39 +235,12 @@ async function deleteDictionary(dictionaryId) {
     try { await root.removeEntry(name, {recursive}); }
     catch (error) { if (error.name !== 'NotFoundError') throw error; }
   };
-  if (dictionaryId === 'resolutions') {
-    // Dedicated pool contains only Resolutions. Release its access handles before removal.
-    if (resolutionPool) {
-      await resolutionPool.removeVfs();
-      resolutionPool = undefined;
-    }
-    await remove('.climat-resolutions-pilot-v1', true);
+  const pool = pools.get(dictionaryId);
+  if (pool) {
+    await pool.removeVfs();
+    pools.delete(dictionaryId);
   }
-  if (dictionaryId === 'memoires-transgenerationnelles') {
-    if (memoiresPool) { await memoiresPool.removeVfs(); memoiresPool = undefined; }
-    await remove('.climat-memoires-pocket-v1', true);
-  }
-  if (dictionaryId === 'lettres') {
-    if (lettersPool) { await lettersPool.removeVfs(); lettersPool = undefined; }
-    await remove('.climat-lettres-pocket-v1', true);
-  }
-  if (dictionaryId === 'emotions') {
-    if (emotionsPool) { await emotionsPool.removeVfs(); emotionsPool = undefined; }
-    await remove('.climat-emotions-pocket-v1', true);
-  }
-  if (dictionaryId === 'conflits') {
-    if (conflitsPool) { await conflitsPool.removeVfs(); conflitsPool = undefined; }
-    await remove('.climat-conflits-pocket-v1', true);
-  }
-  if (dictionaryId === 'anatomie') {
-    if (anatomiePool) { await anatomiePool.removeVfs(); anatomiePool = undefined; }
-    await remove('.climat-anatomie-pocket-v1', true);
-  }
-  if (additionalIds.includes(dictionaryId)) {
-    const pool = additionalPools.get(dictionaryId);
-    if (pool) { await pool.removeVfs(); additionalPools.delete(dictionaryId); }
-    await remove('.' + additionalPoolName(dictionaryId), true);
-  }
+  await remove(poolName, true);
   for (const name of targets) await remove(name);
   const afterBytes = await measure(root);
   for await (const [name] of root.entries()) {
