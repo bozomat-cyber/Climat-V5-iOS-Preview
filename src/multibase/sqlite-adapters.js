@@ -21,7 +21,7 @@ const REQUIRED = Object.freeze({
     source_catalog: ['source_id', 'source_name', 'source_kind', 'source_url', 'bibliographic_reference', 'payload_json']
   },
   pathologies: {
-    entries: ['id', 'dictionary_code', 'title', 'normalized_title', 'status', 'source_entry_json'],
+    entries: ['id', 'dictionary_code', 'title', 'status', 'source_entry_json'],
     field_definitions: ['field_id', 'label'],
     field_values: ['entry_id', 'field_id', 'content_json', 'notes', 'research_status', 'source_refs_json'],
     field_sources: ['entry_id', 'field_id', 'ordinal', 'source_ref_json', 'source_id'],
@@ -79,16 +79,17 @@ export function searchDictionary(db, dictionary, term = '', limit = 50, offset =
   const start = Math.max(0, Math.trunc(Number(offset) || 0));
   const columns = tableColumns(db, 'field_values');
   const valueColumn = columns.has('content') ? 'content' : 'content_json';
+  const normalized = tableColumns(db, 'entries').has('normalized_title') ? 'e.normalized_title' : 'e.title';
   const clauses = ['e.dictionary_code=?'];
   const bind = [code];
   if (q) {
     const pattern = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
-    clauses.push('(e.title LIKE ? ESCAPE \'\\\' OR e.normalized_title LIKE ? ESCAPE \'\\\' OR EXISTS (SELECT 1 FROM field_values v WHERE v.entry_id=e.id AND CAST(v.' + quote(valueColumn) + ' AS TEXT) LIKE ? ESCAPE \'\\\'))');
+    clauses.push('(e.title LIKE ? ESCAPE \'\\\' OR ' + normalized + ' LIKE ? ESCAPE \'\\\' OR EXISTS (SELECT 1 FROM field_values v WHERE v.entry_id=e.id AND CAST(v.' + quote(valueColumn) + ' AS TEXT) LIKE ? ESCAPE \'\\\'))');
     bind.push(pattern, '%' + q.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLocaleLowerCase('fr-FR').replace(/[\\%_]/g, '\\$&') + '%', pattern);
   }
   const rows = db.selectObjects(
-    'SELECT e.id,e.title,e.normalized_title,e.dictionary_code FROM entries e WHERE ' + clauses.join(' AND ') +
-    ' ORDER BY e.normalized_title COLLATE NOCASE,e.title COLLATE NOCASE,e.id LIMIT ? OFFSET ?',
+    'SELECT e.id,e.title,' + normalized + ' AS normalized_title,e.dictionary_code FROM entries e WHERE ' + clauses.join(' AND ') +
+    ' ORDER BY ' + normalized + ' COLLATE NOCASE,e.title COLLATE NOCASE,e.id LIMIT ? OFFSET ?',
     [...bind, size + 1, start]
   );
   return { rows: rows.slice(0, size).map((row) => ({ ...row, id: id(row.id), dictionaryCode: dictionary.id, dictionaryName: dictionary.label })), more: rows.length > size, offset: start, limit: size };
