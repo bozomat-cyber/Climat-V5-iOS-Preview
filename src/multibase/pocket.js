@@ -515,7 +515,7 @@ function renderInstallRow(dictionary, record) {
   }
   details.append(el('small', '', record ? (record.modified ? 'Disponible · modifié localement' : 'Disponible') + ' • ' + formatBytes(record.bytes) : (partialInstallations.has(dictionary.id) ? 'Installation interrompue · reprenable' : 'Non installé')));
   if (record && record.sqliteSha256 !== dictionary.sqliteSha256) {
-    details.append(el('small', '', 'Version précédente conservée sur cet appareil. Les nouveaux renvois sont dans l’archive candidate.'));
+    details.append(el('small', '', 'Version précédente conservée sur cet appareil.'));
   }
   const button = el('button', record ? 'pocket-secondary' : 'pocket-primary', record ? 'Ouvrir' : (partialInstallations.has(dictionary.id) ? 'Reprendre' : 'Installer'));
   button.type = 'button';
