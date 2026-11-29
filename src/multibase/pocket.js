@@ -239,12 +239,8 @@ function renderField(field) {
 function renderSources(rows) {
   const root = $('#entry-sources');
   root.replaceChildren();
-  if (currentDictionary?.id === 'anatomie') {
-    for (const field of currentFields.filter(f => /extraits sources/i.test(f.label || '') && f.content)) {
-      const details = renderField(field); details.open = false; root.append(details);
-    }
-  }
-  if (!rows.length) { root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.')); return; }
+  const extracts = currentDictionary?.id === 'anatomie' ? currentFields.filter(f => /extraits sources/i.test(f.label || '') && f.content) : [];
+  if (!rows.length) root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.'));
   const groups = new Map();
   for (const row of rows) {
     const json = row.source_json || row.source_ref_json;
@@ -257,14 +253,33 @@ function renderSources(rows) {
     if (!groups.has(key)) groups.set(key, {name, url, kind, rows: []});
     groups.get(key).rows.push(row);
   }
-  for (const group of groups.values()) {
+  const categories = ['Sources médicales et anatomiques', 'Sources étymologiques', 'Sources d’interprétation symbolique', 'Archives historiques CliMat', 'Autres sources documentaires'];
+  const categoryFor = group => {
+    const identity = [group.name, group.url, group.kind].join(' ').toLocaleLowerCase('fr');
+    if (/climat.*(?:archive|v3\.|v4)|archive_historique/.test(identity)) return 3;
+    if (/wiktionnaire|étymolog|etymolog/.test(identity)) return 1;
+    if (/charruyer|hamer|christian flèche|décodage|symbolique/.test(identity)) return 2;
+    if (/wikimed|uberon|cleveland clinic|academie-medecine|académie.*médecine|référence anatomique|référence médicale/.test(identity)) return 0;
+    return 4;
+  };
+  const sections = new Map();
+  for (const group of [...groups.values()].sort((a,b) => categoryFor(a)-categoryFor(b))) {
+    const category = categoryFor(group);
+    if (!sections.has(category)) {
+      const section = el('div', 'source-category');
+      const heading = el('h4', '', categories[category]);
+      heading.style.margin = '1em 0 .35em';
+      section.append(heading);
+      root.append(section);
+      sections.set(category, section);
+    }
     const wrapper = el('details', 'source-item');
     const summary = el('summary');
     const name = el('em', '', group.name);
     summary.append(name);
     wrapper.append(summary);
     wrapper.style.overflowWrap = 'anywhere';
-    root.append(wrapper);
+    sections.get(category).append(wrapper);
     for (const row of group.rows) {
     const item = el('div', 'source-item');
     const field = currentFields.find(f => f.field_key === row.field_key);
@@ -312,6 +327,11 @@ function renderSources(rows) {
     item.style.overflowWrap = 'anywhere';
     wrapper.append(item);
     }
+  }
+  for (const field of extracts) {
+    const details = renderField(field);
+    details.open = false;
+    root.append(details);
   }
 }
 function renderRelations(node, rows, target = 'target') {
