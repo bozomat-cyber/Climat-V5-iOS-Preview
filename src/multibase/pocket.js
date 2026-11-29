@@ -204,7 +204,25 @@ function renderField(field) {
   else if (formatValue(raw) === '') content.append(el('span', 'field-absence', 'Non renseigné.'));
   else {
     const value = formatValue(raw);
-    for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
+    if (currentDictionary?.id === 'anatomie' && !editMode) {
+      const headings = new Set(['Définition anatomique','Fonction biologique','Localisation / latéralité','Décodage symbolique / Explication du décodage']);
+      for (const line of value.split(/\n/)) {
+        if (!line.trim()) continue;
+        if (headings.has(line.trim())) {
+          const heading = el('h4', '', line.trim());
+          heading.style.margin = '1em 0 .35em';
+          content.append(heading);
+        } else if (/^\[Source historique V3\.46\.3\s*:.*\]$/.test(line.trim())) {
+          const ref = el('details', 'source-details');
+          ref.append(el('summary', '', 'Référence historique V3.46.3'), el('p', '', line));
+          content.append(ref);
+        } else {
+          content.append(el('p', '', line));
+        }
+      }
+    } else {
+      for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
+    }
   }
   details.append(summary, content);
   details.dataset.fieldKey = field.field_key;
@@ -330,7 +348,7 @@ function renderEntry() {
     input.value = currentEntry.title || '';
     input.dataset.editTitle = 'true';
     title.append(input);
-  } else title.textContent = currentEntry.title || '(intitulé absent)';
+  } else { const name = currentEntry.title || '(intitulé absent)'; title.textContent = currentDictionary?.id === 'anatomie' ? name.charAt(0).toLocaleUpperCase('fr') + name.slice(1) : name; }
   const container = $('#entry-content');
   container.replaceChildren();
   const emptyFields = [];
