@@ -32,6 +32,16 @@ const REQUIRED = Object.freeze({
 
 const normalizeCode = (value) => value === 'memoires' ? 'memoires-transgenerationnelles' : value;
 const id = (value) => String(value);
+const normalizeTitle = (value) => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr-FR');
+const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
+const registered = new WeakSet();
+
+function prepareSearch(db) {
+  if (!registered.has(db)) {
+    db.createFunction('climat_normalize_title', (_ctx, value) => normalizeTitle(value));
+    registered.add(db);
+  }
+}
 const quote = (name) => '"' + String(name).replaceAll('"', '""') + '"';
 
 function tableColumns(db, table) {
@@ -59,7 +69,9 @@ export function validateDictionaryDatabase(db, dictionary) {
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const dictionaryRow = kind === 'anatomie'
     ? db.selectObject('SELECT dictionary_code AS code FROM entries WHERE dictionary_code=? LIMIT 1', [code])
-    : db.selectObject('SELECT code FROM dictionaries WHERE code=? LIMIT 1', [code]);
+    : tables.has('dictionaries')
+      ? db.selectObject('SELECT code FROM dictionaries WHERE code=? LIMIT 1', [code])
+      : db.selectObject('SELECT dictionary_code AS code FROM entries WHERE dictionary_code=? LIMIT 1', [code]);
   if (!dictionaryRow) throw new Error('La SQLite ne correspond pas au dictionnaire ' + dictionary.id + '.');
   const entryCount = Number(db.selectValue('SELECT COUNT(*) FROM entries WHERE dictionary_code=?', [code]) || 0);
   if (entryCount !== dictionary.entries) throw new Error('Effectif d’entrées inattendu : ' + entryCount + ' / ' + dictionary.entries);
@@ -79,16 +91,24 @@ export function searchDictionary(db, dictionary, term = '', limit = 50, offset =
   const start = Math.max(0, Math.trunc(Number(offset) || 0));
   const columns = tableColumns(db, 'field_values');
   const valueColumn = columns.has('content') ? 'content' : 'content_json';
+  const hasNormalized = tableColumns(db, 'entries').has('normalized_title');
+  if (!hasNormalized) prepareSearch(db);
+  const normalizedTitle = hasNormalized ? 'e.normalized_title' : 'climat_normalize_title(e.title)';
   const clauses = ['e.dictionary_code=?'];
   const bind = [code];
+  let relevance = '';
   if (q) {
-    const pattern = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
-    clauses.push('(e.title LIKE ? ESCAPE \'\\\' OR e.normalized_title LIKE ? ESCAPE \'\\\' OR EXISTS (SELECT 1 FROM field_values v WHERE v.entry_id=e.id AND CAST(v.' + quote(valueColumn) + ' AS TEXT) LIKE ? ESCAPE \'\\\'))');
-    bind.push(pattern, '%' + q.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLocaleLowerCase('fr-FR').replace(/[\\%_]/g, '\\$&') + '%', pattern);
+    const normalized = normalizeTitle(q);
+    const pattern = '%' + escapeLike(q) + '%';
+    const escaped = escapeLike(normalized);
+    clauses.push(`(e.title LIKE ? ESCAPE '\\' OR ${normalizedTitle} LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM field_values v WHERE v.entry_id=e.id AND CAST(v.${quote(valueColumn)} AS TEXT) LIKE ? ESCAPE '\\'))`);
+    bind.push(pattern, '%' + escaped + '%', pattern);
+    relevance = `CASE WHEN ${normalizedTitle}=? THEN 0 WHEN ${normalizedTitle} LIKE ? ESCAPE '\\' THEN 1 WHEN ${normalizedTitle} LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,`;
+    bind.push(normalized, escaped + '%', '%' + escaped + '%');
   }
   const rows = db.selectObjects(
-    'SELECT e.id,e.title,e.normalized_title,e.dictionary_code FROM entries e WHERE ' + clauses.join(' AND ') +
-    ' ORDER BY e.normalized_title COLLATE NOCASE,e.title COLLATE NOCASE,e.id LIMIT ? OFFSET ?',
+    'SELECT e.id,e.title,' + normalizedTitle + ' AS normalized_title,e.dictionary_code FROM entries e WHERE ' + clauses.join(' AND ') +
+    ' ORDER BY ' + relevance + ' normalized_title COLLATE NOCASE,e.title COLLATE NOCASE,e.id LIMIT ? OFFSET ?',
     [...bind, size + 1, start]
   );
   return { rows: rows.slice(0, size).map((row) => ({ ...row, id: id(row.id), dictionaryCode: dictionary.id, dictionaryName: dictionary.label })), more: rows.length > size, offset: start, limit: size };
@@ -144,16 +164,32 @@ function recordUserEdit(db, dictionary, entryId, fieldKey, oldValue, newValue) {
   );
 }
 
-export function editEntryTitle(db, dictionary, entryId, title) {
+export function editDictionaryEntry(db, dictionary, { entryId, title, fields, sources = [], relations = [] }) {
+  if (!getDictionaryEntry(db, dictionary, entryId)) throw new Error('Fiche introuvable.');
+  db.transaction(() => {
+    if (title !== null) editEntryTitle(db, dictionary, entryId, title, false);
+    for (const { fieldKey, value } of fields) editFieldValue(db, dictionary, entryId, fieldKey, value, false);
+    editDocuments(db, dictionary, entryId, 'source', sources);
+    editDocuments(db, dictionary, entryId, 'relation', relations);
+  });
+  return { saved: true };
+}
+
+function applyEdit(db, transactional, run) {
+  if (transactional) db.transaction(run);
+  else run();
+}
+
+export function editEntryTitle(db, dictionary, entryId, title, transactional = true) {
   const next = String(title ?? '').trim();
   if (!next) throw new Error('L’intitulé ne peut pas être vide.');
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const current = db.selectObject('SELECT title FROM entries WHERE id=? AND dictionary_code=?', [entryId, code]);
   if (!current) throw new Error('Fiche introuvable dans le dictionnaire concerné.');
-  db.transaction(() => {
+  applyEdit(db, transactional, () => {
     if (tableColumns(db, 'entries').has('normalized_title')) {
       runPrepared(db, 'UPDATE entries SET title=?,normalized_title=? WHERE id=? AND dictionary_code=?',
-        [next, next.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLocaleLowerCase('fr-FR'), entryId, code]);
+        [next, normalizeTitle(next), entryId, code]);
     } else {
       runPrepared(db, 'UPDATE entries SET title=? WHERE id=? AND dictionary_code=?', [next, entryId, code]);
     }
@@ -162,7 +198,7 @@ export function editEntryTitle(db, dictionary, entryId, title) {
   return { saved: true, entryId: id(entryId), title: next };
 }
 
-export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
+export function editFieldValue(db, dictionary, entryId, fieldKey, value, transactional = true) {
   const field = String(fieldKey);
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const raw = String(value ?? '');
@@ -171,10 +207,10 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
     const definition = db.selectObject('SELECT field_id FROM field_definitions WHERE field_id=?', [field]);
     if (!definition) throw new Error('Rubrique introuvable.');
     current = db.selectObject('SELECT content_json FROM field_values WHERE entry_id=? AND field_id=?', [entryId, field]);
-    const exists = current !== null;
+    const exists = current != null;
     const oldValue = exists ? decodeJson(current.content_json) : undefined;
     const encoded = JSON.stringify(raw);
-    db.transaction(() => {
+    applyEdit(db, transactional, () => {
       if (exists) runPrepared(db, 'UPDATE field_values SET content_json=? WHERE entry_id=? AND field_id=?', [encoded, entryId, field]);
       else runPrepared(db, 'INSERT INTO field_values(entry_id,field_id,content_json) VALUES(?,?,?)', [entryId, field, encoded]);
       recordUserEdit(db, dictionary, entryId, field, oldValue, raw);
@@ -186,9 +222,9 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
     : db.selectObject('SELECT field_key FROM field_definitions WHERE dictionary_code=? AND field_key=?', [code, field]);
   if (!existsField) throw new Error('Rubrique introuvable dans le dictionnaire concerné.');
   current = db.selectObject('SELECT content FROM field_values WHERE entry_id=? AND field_key=?', [entryId, field]);
-  const exists = current !== null;
+  const exists = current != null;
   const oldValue = exists ? current.content : undefined;
-  db.transaction(() => {
+  applyEdit(db, transactional, () => {
     if (exists) runPrepared(db, 'UPDATE field_values SET content=? WHERE entry_id=? AND field_key=?', [raw, entryId, field]);
     else runPrepared(db, 'INSERT INTO field_values(entry_id,field_key,content) VALUES(?,?,?)', [entryId, field, raw]);
     recordUserEdit(db, dictionary, entryId, field, oldValue, raw);
@@ -196,7 +232,7 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
   return { saved: true, entryId: id(entryId), fieldKey: field, value: raw };
 }
 
-export function getDictionarySources(db, dictionary, entryId) {
+function originalDictionarySources(db, dictionary, entryId) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT fs.entry_id,fs.field_id AS field_key,fs.ordinal,fs.source_ref_json,fs.source_id,sc.source_json FROM field_sources fs LEFT JOIN source_catalog sc ON sc.source_id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_id,fs.ordinal', [entryId]);
   }
@@ -211,7 +247,7 @@ function anatomyRelation(row) {
   return {...row,sourceDictionary:row.direction==='out'?'anatomie':'unknown',targetDictionary:row.direction==='out'?anatomyTarget(row.relation_type):'anatomie',sourceId:id(row.entry_id),targetId:id(row.related_entry_id)};
 }
 
-export function getOutgoingRelations(db, dictionary, entryId) {
+function originalOutgoingRelations(db, dictionary, entryId) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT * FROM relations WHERE source_entry_id=? ORDER BY target_dictionary,target_entry_id,relation_type', [entryId])
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary), targetDictionary: normalizeCode(row.target_dictionary), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id) }));
@@ -220,23 +256,78 @@ export function getOutgoingRelations(db, dictionary, entryId) {
     return db.selectObjects('SELECT * FROM relations WHERE direction=\'out\' AND (owner_entry_id=? OR entry_id=?) ORDER BY ordinal', [entryId, entryId])
       .map(anatomyRelation);
   }
-  const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE entry_id=? ORDER BY relation_type,related_entry_id', [entryId])
+  const hasExternal = inspectTables(db).has('multibase_external_relations');
+  const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
+  const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE entry_id=?' +
+    (hasExternal ? ' AND NOT EXISTS (SELECT 1 FROM multibase_external_relations e WHERE e.source_table=\'entry_links\' AND e.source_entry_id=entry_links.entry_id AND e.target_entry_id=entry_links.related_entry_id AND e.relation_type IS entry_links.relation_type AND e.note IS entry_links.note)' : '') +
+    ' ORDER BY relation_type,related_entry_id', [entryId])
     .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' }));
-  const external = inspectTables(db).has('multibase_external_relations')
-    ? db.selectObjects('SELECT * FROM multibase_external_relations WHERE source_dictionary_code=? AND source_entry_id=? ORDER BY target_dictionary_code,target_entry_id,relation_type', [dictionary.id, entryId])
+  const external = hasExternal
+    ? db.selectObjects('SELECT * FROM multibase_external_relations WHERE source_dictionary_code IN (?,?) AND source_entry_id=? ORDER BY target_dictionary_code,target_entry_id,relation_type', [code, dictionary.id, entryId])
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary_code), targetDictionary: normalizeCode(row.target_dictionary_code), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: row.source_table || 'multibase_external_relations' }))
     : [];
-  const archived = ['prenoms', 'manifestes'].includes(dictionary.id)
-    ? db.selectObjects('SELECT source_dictionary,target_dictionary,record_json FROM external_relation_archive').flatMap((row) => {
-        const record = decodeJson(row.record_json);
-        return Array.isArray(record) ? record.filter((x) => String(x.source_entry_id) === id(entryId)) : record && id(record.source_entry_id) === id(entryId) ? [record] : [];
-      })
-    : [];
+  const archived = archivedRelations(db).filter((row) => row.sourceDictionary === dictionary.id && row.sourceId === id(entryId));
   return [...internal, ...external, ...archived];
 }
 
+function archivedRelations(db) {
+  if (!inspectTables(db).has('external_relation_archive')) return [];
+  return db.selectObjects('SELECT source_dictionary,target_dictionary,record_json FROM external_relation_archive').flatMap((row) => {
+    const record = decodeJson(row.record_json);
+    return (Array.isArray(record) ? record : [record]).filter((item) => item && (item.source_entry_id ?? item.entry_id) != null && (item.target_entry_id ?? item.related_entry_id) != null).map((item) => ({
+      ...item,
+      sourceDictionary: normalizeCode(item.source_dictionary || item.source_dictionary_code || row.source_dictionary),
+      targetDictionary: normalizeCode(item.target_dictionary || item.target_dictionary_code || row.target_dictionary),
+      sourceId: id(item.source_entry_id ?? item.entry_id), targetId: id(item.target_entry_id ?? item.related_entry_id), sourceTable: 'external_relation_archive'
+    }));
+  });
+}
+
+function documentKey(type, row) {
+  return JSON.stringify(type === 'source'
+    ? [row.field_key, row.source_id, row.ordinal ?? null, row.excerpt ?? null]
+    : [row.sourceDictionary, row.sourceId, row.targetDictionary, row.targetId, row.relation_type, row.direction ?? null, row.note ?? null]);
+}
+
+function documentOverrides(db, entryId, type, rows) {
+  const overrides = inspectTables(db).has('climat_user_document_overrides')
+    ? new Map(db.selectObjects('SELECT document_key,value_json FROM climat_user_document_overrides WHERE entry_id=? AND document_type=?', [entryId, type]).map((row) => [row.document_key, decodeJson(row.value_json)]))
+    : new Map();
+  return rows.map((row) => {
+    const editKey = documentKey(type, row);
+    return { ...row, editKey, ...overrides.get(editKey) };
+  });
+}
+
+export function getDictionarySources(db, dictionary, entryId) {
+  return documentOverrides(db, entryId, 'source', originalDictionarySources(db, dictionary, entryId));
+}
+
+export function getOutgoingRelations(db, dictionary, entryId) {
+  return documentOverrides(db, entryId, 'relation', originalOutgoingRelations(db, dictionary, entryId));
+}
+
+function editDocuments(db, dictionary, entryId, type, changes) {
+  if (!changes.length) return;
+  const rows = type === 'source' ? getDictionarySources(db, dictionary, entryId) : getOutgoingRelations(db, dictionary, entryId);
+  const byKey = new Map(rows.map((row) => [row.editKey, row]));
+  db.exec(`CREATE TABLE IF NOT EXISTS climat_user_document_overrides (
+    entry_id TEXT NOT NULL, document_type TEXT NOT NULL, document_key TEXT NOT NULL, value_json TEXT NOT NULL,
+    PRIMARY KEY(entry_id,document_type,document_key)
+  )`);
+  for (const { key, value } of changes) {
+    const row = byKey.get(key);
+    if (!row) throw new Error('Référence documentaire introuvable.');
+    const next = type === 'source' ? { name: String(value.name), url: String(value.url), excerpt: String(value.excerpt) } : { note: String(value.note) };
+    if (next.url && !/^https?:\/\//i.test(next.url)) throw new Error('L’adresse de la source doit commencer par https:// ou http://.');
+    runPrepared(db, 'INSERT OR REPLACE INTO climat_user_document_overrides VALUES(?,?,?,?)',
+      [id(entryId), type, key, JSON.stringify(next)]);
+    const previous = Object.fromEntries(Object.keys(next).map((field) => [field, row[field]]));
+    recordUserEdit(db, dictionary, entryId, type + ':' + key, previous, next);
+  }
+}
+
 export function findIncomingFromDictionary(db, sourceDictionary, targetDictionary, targetId) {
-  const sourceCode = DICTIONARY_CODE[sourceDictionary.id] || sourceDictionary.id;
   const targetCode = DICTIONARY_CODE[targetDictionary.id] || targetDictionary.id;
   if (sourceDictionary.id === 'pathologies') {
     return db.selectObjects('SELECT * FROM relations WHERE target_dictionary=? AND target_entry_id=? ORDER BY source_entry_id', [targetCode, targetId])
@@ -253,21 +344,14 @@ export function findIncomingFromDictionary(db, sourceDictionary, targetDictionar
       .map((row) => ({ ...row, sourceDictionary: sourceDictionary.id, targetDictionary: targetDictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' })));
   }
   if (hasExternal) {
-    rows.push(...db.selectObjects('SELECT * FROM multibase_external_relations WHERE target_dictionary_code=? AND target_entry_id=? ORDER BY source_entry_id,relation_type', [targetCode, targetId])
+    rows.push(...db.selectObjects('SELECT * FROM multibase_external_relations WHERE target_dictionary_code IN (?,?) AND target_entry_id=? ORDER BY source_entry_id,relation_type', [targetCode, targetDictionary.id, targetId])
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary_code), targetDictionary: normalizeCode(row.target_dictionary_code), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: row.source_table || 'multibase_external_relations' })));
   }
-  if (['prenoms', 'manifestes'].includes(sourceDictionary.id)) {
-    for (const row of db.selectObjects('SELECT source_dictionary,target_dictionary,record_json FROM external_relation_archive')) {
-      const record = decodeJson(row.record_json);
-      for (const relation of (Array.isArray(record) ? record : [record])) {
-        if (!relation) continue;
-        if (normalizeCode(relation.target_dictionary || row.target_dictionary) === targetDictionary.id && id(relation.target_entry_id) === id(targetId)) {
-          rows.push({ ...relation, sourceDictionary: normalizeCode(relation.source_dictionary || row.source_dictionary), targetDictionary: targetDictionary.id, sourceId: id(relation.source_entry_id), targetId: id(relation.target_entry_id), sourceTable: 'external_relation_archive' });
-        }
-      }
-    }
-  }
-  return rows;
+  rows.push(...archivedRelations(db).filter((row) => row.targetDictionary === targetDictionary.id && row.targetId === id(targetId)));
+  return rows.map((row) => {
+    if (row.sourceDictionary !== sourceDictionary.id) return row;
+    return documentOverrides(db, row.sourceId, 'relation', [row])[0];
+  });
 }
 
 export function getIncomingRelations(db, dictionary, entryId) {

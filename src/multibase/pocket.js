@@ -1,6 +1,7 @@
 import './pocket.css';
 import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes } from './catalog.js';
 import { discardRejectedNewInstall } from './install-safety.js';
+import { readInstallRecords } from './install-records.js';
 import { OpfsSyncWriter } from '../opfs-sync-writer.js';
 import { pumpZstdFile } from '../zstd-file-pump.js';
 import { createSQLiteHeaderValidator } from '../sqlite-header.js';
@@ -18,6 +19,11 @@ let partialInstallations = new Set();
 let currentDictionary = null;
 let currentEntry = null;
 let currentFields = [];
+let currentSources = [];
+let currentOutgoing = [];
+let currentIncoming = [];
+let entryRequest = 0;
+let documentEditors = [];
 let editMode = false;
 let pageOffset = 0;
 let hasMore = false;
@@ -66,6 +72,7 @@ function pushRoute() {
 async function restorePrevious() {
   const previous = routeStack.pop();
   if (!previous) { showScreen('home-screen'); return; }
+  entryRequest++;
   currentEntry = null; editMode = false;
   if (previous.view === 'entry-screen' && previous.dictionaryId && previous.entryId) {
     currentDictionary = DICTIONARIES.find((d) => d.id === previous.dictionaryId) || null;
@@ -148,6 +155,7 @@ async function searchGlobal(push = true) {
   globalTimer = setTimeout(async () => {
     try {
       const response = await rpc('searchAll', { term, limit: 50 });
+      if ($('#global-search').value.trim() !== term) return;
       results.replaceChildren();
       if (response.rows.length) {
         for (const row of response.rows) results.append(resultButton(row, () => { if (push) pushRoute(); void loadEntry(row.dictionaryCode, row.id, false); }));
@@ -166,7 +174,7 @@ async function openDictionary(dictionaryId) {
   currentDictionary = dictionary; currentEntry = null; pageOffset = 0; hasMore = false;
   $('#dictionary-title').textContent = dictionary.label;
   $('#dictionary-search').value = '';
-  $('#dictionary-summary').textContent = dictionary.entries.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(dictionary.sqliteBytes) + ' installés sur cet appareil.';
+  $('#dictionary-summary').textContent = dictionary.entries.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(installed.find((item) => item.id === dictionaryId)?.bytes ?? dictionary.sqliteBytes) + ' installés sur cet appareil.';
   showScreen('dictionary-screen');
   await searchDictionaryPage(false);
 }
@@ -175,8 +183,11 @@ async function searchDictionaryPage(append = false) {
   const term = $('#dictionary-search').value.trim();
   if (!append) pageOffset = 0;
   statusMessage($('#dictionary-message'), 'Recherche locale…');
+  const dictionaryId = currentDictionary.id;
+  const offset = pageOffset;
   try {
-    const response = await rpc('search', { dictionaryId: currentDictionary.id, term, limit: PAGE_SIZE, offset: pageOffset });
+    const response = await rpc('search', { dictionaryId, term, limit: PAGE_SIZE, offset });
+    if (currentDictionary?.id !== dictionaryId || $('#dictionary-search').value.trim() !== term || offset !== pageOffset) return;
     const list = $('#dictionary-results');
     if (!append) list.replaceChildren();
     for (const row of response.rows) list.append(resultButton(row, () => { pushRoute(); void loadEntry(currentDictionary.id, row.id, false); }));
@@ -236,18 +247,22 @@ function renderField(field) {
   details.dataset.hasRow = String(Boolean(field.hasRow));
   return details;
 }
+function sourceData(row) {
+  const json = row.source_json || row.source_ref_json;
+  try { return JSON.parse(json) || {}; }
+  catch { return {}; }
+}
+
 function renderSources(rows) {
   const root = $('#entry-sources');
   root.replaceChildren();
-  const extracts = currentDictionary?.id === 'anatomie' ? currentFields.filter(f => /extraits sources/i.test(f.label || '') && f.content) : [];
+  const extracts = currentFields.filter((field) => field.field_key === 'extraits_sources' && field.content);
   if (!rows.length) root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.'));
   const groups = new Map();
   for (const row of rows) {
-    const json = row.source_json || row.source_ref_json;
-    let source = {};
-    if (typeof json === 'string') { try { source = JSON.parse(json) || {}; } catch {} }
-    const name = row.name || row.source_name || source.name || source.title || source.label || 'Source documentaire';
-    const url = row.url || row.source_url || source.url || source.source_url || '';
+    const source = sourceData(row);
+    const name = row.name ?? row.source_name ?? source.name ?? source.title ?? source.label ?? 'Source documentaire';
+    const url = row.url ?? row.source_url ?? source.url ?? source.source_url ?? '';
     const kind = row.source_kind || source.source_kind || source.kind || '';
     const key = JSON.stringify([name, url, kind, row.source_id || source.source_id || '']);
     if (!groups.has(key)) groups.set(key, {name, url, kind, rows: []});
@@ -284,14 +299,12 @@ function renderSources(rows) {
     const item = el('div', 'source-item');
     const field = currentFields.find(f => f.field_key === row.field_key);
     if (row.field_key) item.append(el('small', '', field?.label || row.field_key));
-    const json = row.source_json || row.source_ref_json;
-    let source = {};
-    if (typeof json === 'string') { try { source = JSON.parse(json); } catch { source = { description: json }; } }
-    const name = row.name || row.source_name || source.name || source.title || source.label || 'Source documentaire';
+    const source = sourceData(row);
+    const name = row.name ?? row.source_name ?? source.name ?? source.title ?? source.label ?? 'Source documentaire';
     if (name !== group.name) item.append(el('em', '', name));
     const kind = row.source_kind || source.source_kind || source.kind;
     if (kind) item.append(el('div', '', kind));
-    const excerpt = row.excerpt || source.excerpt || source.quote;
+    const excerpt = row.excerpt ?? source.excerpt ?? source.quote;
     if (excerpt) {
       let structured;
       try { structured = typeof excerpt === 'string' ? JSON.parse(excerpt) : excerpt; } catch {}
@@ -314,7 +327,7 @@ function renderSources(rows) {
         item.append(details);
       } else item.append(el('p', 'source-excerpt', excerpt));
     }
-    const url = row.url || row.source_url || source.url || source.source_url;
+    const url = row.url ?? row.source_url ?? source.url ?? source.source_url ?? '';
     if (url && /^https?:\/\//i.test(url)) {
       const link = el('a', '', 'Consulter la source'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; item.append(link);
     } else if (url) item.append(el('div', '', url));
@@ -323,6 +336,11 @@ function renderSources(rows) {
       const details = el('details', 'source-details');
       details.append(el('summary', '', 'Référence bibliographique et métadonnées'), el('p', '', ref));
       item.append(details);
+    }
+    if (editMode) {
+      item.append(renderDocumentEditor('sources', row.editKey, {
+        name, url, excerpt: formatValue(excerpt)
+      }, { name: 'Nom de la source', url: 'Adresse de la source', excerpt: 'Extrait' }));
     }
     item.style.overflowWrap = 'anywhere';
     wrapper.append(item);
@@ -375,7 +393,9 @@ function renderRelations(node, rows, target = 'target') {
     row.title = available ? (incoming ? 'Ouvrir la fiche source' : 'Ouvrir la fiche cible') : 'Dictionnaire non installé';
     if (available && entryId) row.addEventListener('click', () => { pushRoute(); void loadEntry(dictId, entryId, false); });
     node.append(row);
-    if (relation.note) {
+    if (editMode && !incoming && relation.editKey) {
+      node.append(renderDocumentEditor('relations', relation.editKey, { note: relation.note ?? '' }, { note: 'Note de la relation' }));
+    } else if (relation.note) {
       const note = el('details', 'source-details');
       note.style.overflowWrap = 'anywhere';
       note.append(el('summary', '', 'Justification documentaire'), el('p', '', relation.note));
@@ -383,29 +403,70 @@ function renderRelations(node, rows, target = 'target') {
     }
   }
 }
-async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
-  currentDictionary = DICTIONARIES.find((d) => d.id === dictionaryId) || null;
-  if (!currentDictionary) { statusMessage($('#entry-message'), 'Dictionnaire cible inconnu.', true); return; }
+function renderDocumentEditor(group, key, original, labels) {
+  const detail = el('details', 'source-details');
+  detail.append(el('summary', '', group === 'sources' ? 'Modifier cette source' : 'Modifier la note de cette relation'));
+  const inputs = Object.entries(original).map(([name, value]) => {
+    const label = el('label', 'document-edit-label', labels[name]);
+    const input = el(name === 'excerpt' || name === 'note' ? 'textarea' : 'input', 'edit-field');
+    input.value = value;
+    label.append(input);
+    detail.append(label);
+    return [name, input];
+  });
+  documentEditors.push({ group, key, original, inputs });
+  return detail;
+}
+
+function renderEntryDocuments() {
+  documentEditors = [];
+  renderSources(currentSources);
+  renderRelations($('#outgoing-relations'), currentOutgoing);
+  renderRelations($('#incoming-relations'), currentIncoming, 'source');
+}
+
+async function loadEntry(dictionaryId, entryId) {
+  const request = ++entryRequest;
+  const dictionary = DICTIONARIES.find((d) => d.id === dictionaryId);
+  if (!dictionary) return;
+  const errorNode = $('#entry-screen').hidden
+    ? ($('#dictionary-screen').hidden ? $('#global-search-hint') : $('#dictionary-message'))
+    : $('#entry-message');
   try {
     const data = await rpc('entry', { dictionaryId, entryId });
-    if (!data?.entry) throw new Error('Fiche absente.');
+    if (request !== entryRequest) return;
+    currentDictionary = dictionary;
     currentEntry = data.entry;
-    currentFields = data.fields || [];
+    currentFields = data.fields;
+    [currentSources, currentOutgoing, currentIncoming] = [[], [], []];
     editMode = false;
     showScreen('entry-screen');
-    renderEntry(data);
-    const [sources, outgoing, incoming] = await Promise.all([
-      rpc('sources', { dictionaryId, entryId }),
-      rpc('outgoing', { dictionaryId, entryId }),
-      rpc('incoming', { dictionaryId, entryId })
-    ]);
-    renderSources(sources || []);
-    renderRelations($('#outgoing-relations'), outgoing || []);
-    renderRelations($('#incoming-relations'), incoming || [], 'source');
-    $('#pathology-notice').hidden = dictionaryId !== 'pathologies';
-    statusMessage($('#entry-message'), '');
-  } catch (error) { statusMessage($('#entry-message'), 'Ouverture impossible : ' + error.message, true); }
+    renderEntry();
+    $('#edit-entry').disabled = true;
+    $('#sources-details').open = false;
+    renderEntryDocuments();
+    const args = { dictionaryId, entryId };
+    const documents = await Promise.allSettled(['sources', 'outgoing', 'incoming'].map((type) => rpc(type, args)));
+    if (request !== entryRequest || $('#entry-screen').hidden) return;
+    [currentSources, currentOutgoing, currentIncoming] = documents.map((result) => result.value ?? []);
+    renderEntryDocuments();
+    const failed = documents.find((result) => result.status === 'rejected');
+    statusMessage($('#entry-message'), failed ? 'Lecture documentaire incomplète : ' + failed.reason.message : '', Boolean(failed));
+    $('#edit-entry').disabled = false;
+  } catch (error) { statusMessage(errorNode, 'Ouverture impossible : ' + error.message, true); }
 }
+
+function fieldCategory(field) {
+  const key = String(field.field_key);
+  if (currentDictionary.id === 'pathologies') return Number(key) <= 3 ? 'Information médicale' : 'Interprétation symbolique';
+  if (/etymologie/.test(key)) return 'Étymologie';
+  if (key === 'definition_fonction_localisation') return 'Anatomie';
+  if (/Décodage|Symbolique/i.test(field.section || '') || key === 'mtc' ||
+      ['resolutions', 'lettres', 'memoires-transgenerationnelles', 'emotions', 'conflits'].includes(currentDictionary.id) &&
+      ['explications', 'definition'].includes(key)) return 'Interprétation symbolique';
+  return '';
+}
+
 function renderEntry() {
   $('#entry-dictionary').textContent = currentDictionary?.label || '';
   const title = $('#entry-title');
@@ -420,9 +481,11 @@ function renderEntry() {
   container.replaceChildren();
   const emptyFields = [];
   for (const field of currentFields) {
-    if (!editMode && currentDictionary?.id === 'anatomie' && /extraits sources/i.test(field.label || '') && field.content) continue;
+    if (!editMode && field.field_key === 'extraits_sources' && field.content) continue;
     if (!editMode && (!field.hasRow || field.content == null || formatValue(field.content).trim() === '')) { emptyFields.push(field); continue; }
     const details = renderField(field);
+    const category = fieldCategory(field);
+    if (category) details.querySelector('summary').append(el('small', 'rubric-category', category));
     details.open = true;
     if (editMode) {
       const textarea = el('textarea', 'edit-field');
@@ -447,23 +510,27 @@ function renderEntry() {
   $('#edit-entry').hidden = editMode;
   $('#edit-actions').hidden = !editMode;
 }
-$('#edit-entry').addEventListener('click', () => { editMode = true; renderEntry(); });
-$('#cancel-edit').addEventListener('click', async () => { editMode = false; const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id }); currentEntry=data.entry; currentFields=data.fields; renderEntry(); });
+$('#edit-entry').addEventListener('click', () => { editMode = true; renderEntry(); renderEntryDocuments(); });
+$('#cancel-edit').addEventListener('click', () => { editMode = false; renderEntry(); renderEntryDocuments(); });
 $('#save-edit').addEventListener('click', async () => {
   const button = $('#save-edit'); button.disabled = true;
   try {
-    let changed = false;
     const titleInput = document.querySelector('[data-edit-title]');
-    if (titleInput && titleInput.value !== String(currentEntry.title || '')) { await rpc('editTitle', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title: titleInput.value }); changed = true; }
-    for (const input of document.querySelectorAll('.edit-field')) {
+    const title = titleInput.value !== String(currentEntry.title || '') ? titleInput.value : null;
+    const fields = [];
+    for (const input of document.querySelectorAll('.edit-field[data-field-key]')) {
       const field = currentFields.find((item) => String(item.field_key) === input.dataset.fieldKey);
-      if (!field) continue;
-      const original = typeof field.content === 'string' ? field.content : formatValue(field.content);
-      if (input.value !== original) { await rpc('editField', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, fieldKey: input.dataset.fieldKey, value: input.value }); changed = true; }
+      if (field && input.value !== formatValue(field.content)) fields.push({ fieldKey: input.dataset.fieldKey, value: input.value });
     }
-    const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id });
-    if (changed) await markDictionaryModified(currentDictionary.id);
-    currentEntry=data.entry; currentFields=data.fields; editMode=false; renderEntry();
+    const changes = { sources: [], relations: [] };
+    for (const { group, key, original, inputs } of documentEditors) {
+      const value = Object.fromEntries(inputs.map(([name, input]) => [name, input.value]));
+      if (inputs.some(([name, input]) => input.value !== String(original[name]))) changes[group].push({ key, value });
+    }
+    if (title !== null || fields.length || changes.sources.length || changes.relations.length) {
+      await rpc('editEntry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title, fields, ...changes });
+    }
+    await loadEntry(currentDictionary.id, currentEntry.id);
     statusMessage($('#entry-message'), 'Modifications enregistrées dans cette SQLite locale.');
   } catch (error) { statusMessage($('#entry-message'), 'Enregistrement incomplet ou refusé : ' + error.message, true); }
   finally { button.disabled = false; }
@@ -480,11 +547,14 @@ function renderInstallRow(dictionary, record) {
   details.append(el('strong', '', dictionary.label));
   details.append(el('small', '', dictionary.entries.toLocaleString('fr-FR') + ' entrées · archive ' + formatBytes(dictionary.archiveBytes) + ' · SQLite ' + formatBytes(dictionary.sqliteBytes)));
   if (dictionary.downloadUrl) {
-    const download = el('a', 'pocket-link', 'Télécharger l’archive vérifiée');
-    download.href = dictionary.downloadUrl;
+    const download = el('a', 'pocket-link', 'Ouvrir la release GitHub');
+    download.href = dictionary.downloadUrl.replace('/releases/download/', '/releases/tag/').replace(/\/[^/]+$/, '');
     download.target = '_blank';
     download.rel = 'noopener noreferrer';
     details.append(download);
+  }
+  if (record && record.sqliteSha256 !== dictionary.sqliteSha256) {
+    details.append(el('small', '', 'Ancienne édition locale conservée · une édition plus récente est disponible.'));
   }
   details.append(el('small', '', record ? (record.modified ? 'Disponible · modifié localement' : 'Disponible') + ' • ' + formatBytes(record.bytes) : (partialInstallations.has(dictionary.id) ? 'Installation interrompue · reprenable' : 'Non installé')));
   const button = el('button', record ? 'pocket-secondary' : 'pocket-primary', record ? 'Ouvrir' : (partialInstallations.has(dictionary.id) ? 'Reprendre' : 'Installer'));
@@ -525,15 +595,8 @@ function renderInstallRow(dictionary, record) {
       const buttons = [...document.querySelectorAll('.install-row button')];
       buttons.forEach(b => b.disabled = true);
       try {
-        const deletion = await rpc('deleteDictionary', {dictionaryId:dictionary.id});
-        const db = await idb;
-        await new Promise((resolve,reject) => {
-          const tx = db.transaction('dictionaries','readwrite');
-          tx.objectStore('dictionaries').delete(dictionary.id);
-          tx.oncomplete = resolve;
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error || new Error('Suppression du registre interrompue.'));
-        });
+        const removeLocal = () => rpc('deleteDictionary', { dictionaryId: dictionary.id });
+        const deletion = await (navigator.locks ? navigator.locks.request('climat-install-' + dictionary.id, removeLocal) : removeLocal());
         if (currentDictionary?.id === dictionary.id) { currentDictionary = null; currentEntry = null; currentFields = []; routeStack = []; }
         statusMessage($('#install-message'), dictionary.label + ' : données locales supprimées. Fichiers OPFS supprimés : ' + formatBytes(deletion.removedBytes) + ' (volume logique, hors surcoût du navigateur).');
       } catch(error) {
@@ -586,7 +649,11 @@ async function installSelectedFile(file, dictionaryId) {
   const expectedSourceBytes = compressed ? dictionary.archiveBytes : dictionary.sqliteBytes;
   const expectedSourceSha = compressed ? dictionary.archiveSha256 : dictionary.sqliteSha256;
   if (file.size !== expectedSourceBytes) throw new Error('Taille du fichier non conforme au manifeste de ' + dictionary.label + ' : ' + file.size + ' octets reçus, ' + expectedSourceBytes + ' attendus (' + (compressed ? 'Zstandard' : 'SQLite') + ').');
-  const fileName = 'climat-v5-ios-preview-dict-' + (dictionaryId === 'resolutions' ? 'resolutions-pocket-v1' : dictionaryId) + '.sqlite';
+  if ((await readInstallRecords()).some((record) => record.id === dictionaryId)) {
+    throw new Error('Une installation existe déjà. Les données locales sont conservées.');
+  }
+  const baseName = 'climat-v5-ios-preview-dict-' + (dictionaryId === 'resolutions' ? 'resolutions-pocket-v1' : dictionaryId) + '.sqlite';
+  const fileName = baseName + '.' + dictionary.sqliteSha256 + '.part';
   const root = await getRoot();
   let existing = null, resumeBytes = 0;
   try {
@@ -594,12 +661,10 @@ async function installSelectedFile(file, dictionaryId) {
     existing = await handle.getFile();
     resumeBytes = existing.size;
     if (resumeBytes > dictionary.sqliteBytes) throw new Error('Le fichier local dépasse la taille SQLite attendue; il est conservé pour inspection.');
-    if (installed.some((x) => x.id === dictionaryId)) throw new Error('Ce dictionnaire est déjà disponible et ne sera pas remplacé.');
     if (resumeBytes && !compressed && !(await prefixMatches(file, existing, resumeBytes))) {
       throw new Error('Le fichier choisi diffère du début de l’installation interrompue. Le fichier local est conservé.');
     }
   } catch (error) { if (error.name !== 'NotFoundError') throw error; }
-  if (resumeBytes && !compressed && !(await prefixMatches(file, existing, resumeBytes))) throw new Error('La reprise ne correspond pas au fichier local déjà écrit.');
   const writer = new OpfsSyncWriter();
   // Count bytes in the decoded input stream from zero. The writer itself starts
   // at resumeBytes; mixing the file position with the stream offset duplicates
@@ -666,10 +731,8 @@ async function installSelectedFile(file, dictionaryId) {
     if (!header.valid) throw new Error(dictionary.label + ' · étape signature SQLite : en-tête SQLite invalide.');
     validatedOutput = true;
     await writer.close(); opened = false;
-    const validation = await rpc('open', { dictionaryId });
-    if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
-    await rpc('close');
-    await saveInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
+    await rpc('commitInstallation', { dictionaryId });
+    $('#install-progress').hidden = true;
     installed = await listVerifiedInstalled();
     renderDictionaryCards(); await renderInstallList();
     statusMessage($('#install-message'), dictionary.label + ' est installé et vérifié.');
@@ -693,7 +756,8 @@ $('#dictionary-file').addEventListener('change', async () => {
   const target = installTarget; installTarget = null;
   const buttons = document.querySelectorAll('.install-row button'); buttons.forEach((button) => { button.disabled = true; });
   try {
-    await installSelectedFile(file, target);
+    const install = () => installSelectedFile(file, target);
+    await (navigator.locks ? navigator.locks.request('climat-install-' + target, install) : install());
   } catch (error) {
     statusMessage($('#install-message'), 'Installation interrompue ou refusée : ' + error.message, true);
   } finally {
@@ -702,54 +766,10 @@ $('#dictionary-file').addEventListener('change', async () => {
   }
 });
 
-const idb = new Promise((resolve, reject) => {
-  const request = indexedDB.open('climat-v5-ios-preview-data', 1);
-  request.onupgradeneeded = () => request.result.createObjectStore('dictionaries', { keyPath: 'id' });
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-});
-async function saveInstallRecord(record) {
-  const db = await idb;
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction('dictionaries', 'readwrite');
-    tx.objectStore('dictionaries').put(record);
-    tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function readInstallRecords() {
-  const db = await idb;
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('dictionaries', 'readonly');
-    const request = tx.objectStore('dictionaries').getAll();
-    request.onsuccess = () => resolve(request.result || []);
-    request.onerror = () => reject(request.error);
-  });
-}
 async function listVerifiedInstalled() {
-  const [files, records] = await Promise.all([rpc('listInstalled'), readInstallRecords()]);
-  const recordById = new Map(records.map((record) => [record.id, record]));
-  const fileById = new Map(files.map((file) => [file.id, file]));
-  partialInstallations = new Set();
-  for (const dictionary of DICTIONARIES) {
-    const file = fileById.get(dictionary.id);
-    const record = recordById.get(dictionary.id);
-    if (file && (!record || record.sqliteSha256 !== dictionary.sqliteSha256 || file.bytes < dictionary.sqliteBytes)) {
-      partialInstallations.add(dictionary.id);
-    }
-  }
-  installed = DICTIONARIES.flatMap((dictionary) => {
-    const file = fileById.get(dictionary.id);
-    const record = recordById.get(dictionary.id);
-    if (!file || !record || record.fileName !== file.fileName || record.sqliteSha256 !== dictionary.sqliteSha256 || file.bytes < dictionary.sqliteBytes) return [];
-    return [{ ...file, ...record, bytes: file.bytes }];
-  });
-  return installed;
-}
-async function markDictionaryModified(dictionaryId) {
-  const record = (await readInstallRecords()).find((item) => item.id === dictionaryId);
-  if (!record) throw new Error('Le registre local d’installation est introuvable; la modification est conservée dans la base mais sa trace n’a pas pu être actualisée.');
-  await saveInstallRecord({ ...record, modified: true, lastEditedAt: new Date().toISOString() });
+  const [records, partial] = await Promise.all([rpc('listInstalled'), rpc('listPartial')]);
+  partialInstallations = new Set(partial.filter((id) => !records.some((record) => record.id === id)));
+  return records;
 }
 
 async function reloadNewVersion(button) {
@@ -787,7 +807,6 @@ async function init() {
   $('#offline-label').textContent = navigator.onLine ? 'En ligne' : 'Hors ligne';
   window.addEventListener('online', () => { $('#offline-label').textContent = 'En ligne'; });
   window.addEventListener('offline', () => { $('#offline-label').textContent = 'Hors ligne'; });
-  $('#global-search').addEventListener('input', () => searchGlobal());
   await refreshInstalled();
   try {
     const base = import.meta.env.BASE_URL || './';
@@ -800,6 +819,5 @@ async function init() {
       else navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
     }
   } catch (error) { console.warn('Service worker non disponible', error); }
-  if (!crossOriginIsolated) $('#global-search-hint').textContent = 'Le navigateur n’a pas activé les fonctionnalités SQLite isolées requises.';
 }
 void init();
