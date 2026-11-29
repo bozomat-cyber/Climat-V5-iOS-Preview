@@ -65,3 +65,24 @@ test('Les renvois documentaires utilisent les mêmes identifiants dans les deux 
     db.close();
   }
 });
+
+
+test('Les renvois historiques de Conflits vers Anatomie ne sont pas affichés comme des liens internes', {
+  skip: !process.env.CLIMAT_RELATIONS_DB_DIR
+}, () => {
+  const db = open(process.env.CLIMAT_RELATIONS_DB_DIR + '/conflits-pocket.sqlite');
+  try {
+    const conflicts = getDictionary('conflits');
+    const anatomy = getDictionary('anatomie');
+    const incoming = findIncomingFromDictionary(db, conflicts, anatomy, 28);
+    for (const entryId of [54150, 54151]) {
+      const outgoing = getOutgoingRelations(db, conflicts, entryId);
+      assert.deepEqual(outgoing, incoming.filter(row => row.sourceId === String(entryId)));
+      assert.equal(outgoing.length, 1);
+      assert.equal(outgoing[0].targetDictionary, 'anatomie');
+      assert.equal(outgoing[0].targetId, '28');
+    }
+  } finally {
+    db.close();
+  }
+});
