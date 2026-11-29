@@ -212,10 +212,26 @@ function anatomyRelation(row) {
   return {...row,sourceDictionary:row.direction==='out'?'anatomie':'unknown',targetDictionary:row.direction==='out'?anatomyTarget(row.relation_type):'anatomie',sourceId:id(row.entry_id),targetId:id(row.related_entry_id)};
 }
 
+function pathologyRelation(row) {
+  const evidence = decodeJson(row.relation_json);
+  const fieldByType = { emotions: 6, conflits: 8, memoires: 9 };
+  return {
+    ...row,
+    sourceDictionary: normalizeCode(row.source_dictionary),
+    targetDictionary: normalizeCode(row.target_dictionary),
+    sourceId: id(row.source_entry_id),
+    targetId: id(row.target_entry_id),
+    sourceTitle: evidence?.source_title,
+    targetTitle: evidence?.target_title,
+    note: evidence?.note,
+    fieldId: fieldByType[row.relation_type]
+  };
+}
+
 export function getOutgoingRelations(db, dictionary, entryId) {
   if (dictionary.id === 'pathologies') {
-    return db.selectObjects('SELECT * FROM relations WHERE source_entry_id=? ORDER BY target_dictionary,target_entry_id,relation_type', [entryId])
-      .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary), targetDictionary: normalizeCode(row.target_dictionary), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id) }));
+    return db.selectObjects('SELECT * FROM relations WHERE source_dictionary=? AND source_entry_id=? AND target_entry_id IS NOT NULL ORDER BY target_dictionary,target_entry_id,relation_type', [dictionary.id, entryId])
+      .map(pathologyRelation);
   }
   if (dictionary.id === 'anatomie') {
     return db.selectObjects('SELECT * FROM relations WHERE direction=\'out\' AND (owner_entry_id=? OR entry_id=?) ORDER BY ordinal', [entryId, entryId])
@@ -240,8 +256,8 @@ export function findIncomingFromDictionary(db, sourceDictionary, targetDictionar
   const sourceCode = DICTIONARY_CODE[sourceDictionary.id] || sourceDictionary.id;
   const targetCode = DICTIONARY_CODE[targetDictionary.id] || targetDictionary.id;
   if (sourceDictionary.id === 'pathologies') {
-    return db.selectObjects('SELECT * FROM relations WHERE target_dictionary=? AND target_entry_id=? ORDER BY source_entry_id', [targetCode, targetId])
-      .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary), targetDictionary: normalizeCode(row.target_dictionary), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id) }));
+    return db.selectObjects('SELECT * FROM relations WHERE target_dictionary IN (?,?) AND target_entry_id=? AND source_entry_id IS NOT NULL ORDER BY source_entry_id', [targetCode, targetDictionary.id, targetId])
+      .map(pathologyRelation);
   }
   if (sourceDictionary.id === 'anatomie') {
     if (targetDictionary.id === 'anatomie') return getIncomingRelations(db, sourceDictionary, targetId);

@@ -1,7 +1,8 @@
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
 import { inspectWasmResponse } from '../wasm-response.js';
-import { DICTIONARIES } from './catalog.js';
+import { DICTIONARIES, installedDistribution } from './catalog.js';
+import { readInstallRecord } from './install-records.js';
 import {
   editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry,
   getDictionarySources, getOutgoingRelations, searchDictionary, validateDictionaryDatabase
@@ -99,7 +100,9 @@ async function openDictionary(dictionaryId) {
   } else {
     if (!['resolutions','lettres','memoires-transgenerationnelles','emotions','conflits','anatomie',...additionalIds].includes(dictionaryId)) throw new Error('SAHPOOL non activé pour ce dictionnaire.');
     if (typeof sqlite3.installOpfsSAHPoolVfs !== 'function') throw new Error('SAHPOOL indisponible.');
-    if (file.size !== dictionary.sqliteBytes) throw new Error('SQLite incomplète.');
+    const record = dictionary.previousDistributions ? await readInstallRecord(dictionaryId) : null;
+    const version = record?.fileName === fileName ? installedDistribution(dictionary, record.sqliteSha256) : dictionary;
+    if (!version || file.size !== version.sqliteBytes) throw new Error('SQLite incomplète ou version locale inconnue.');
     const pool = dictionaryId === 'resolutions'
       ? (resolutionPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-resolutions-pilot-v1',directory:'.climat-resolutions-pilot-v1',initialCapacity:4}))
       : dictionaryId === 'lettres' ? (lettersPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-lettres-pocket-v1',directory:'.climat-lettres-pocket-v1',initialCapacity:4}))
@@ -108,7 +111,7 @@ async function openDictionary(dictionaryId) {
       : dictionaryId === 'conflits' ? (conflitsPool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-conflits-pocket-v1',directory:'.climat-conflits-pocket-v1',initialCapacity:4}))
       : additionalIds.includes(dictionaryId) ? await additionalPool(dictionaryId)
       : (anatomiePool ??= await sqlite3.installOpfsSAHPoolVfs({name:'climat-anatomie-pocket-v1',directory:'.climat-anatomie-pocket-v1',initialCapacity:4}));
-    const logical = '/' + dictionaryId + '-' + dictionary.sqliteSha256 + '.sqlite';
+    const logical = '/' + dictionaryId + '-' + version.sqliteSha256 + '.sqlite';
     if (!pool.getFileNames().includes(logical)) {
       let offset = 0;
       await pool.importDb(logical, async () => {

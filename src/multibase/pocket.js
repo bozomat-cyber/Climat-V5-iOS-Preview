@@ -1,6 +1,7 @@
 import './pocket.css';
-import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes } from './catalog.js';
+import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes, installedDistribution } from './catalog.js';
 import { discardRejectedNewInstall } from './install-safety.js';
+import { installRecordsDb } from './install-records.js';
 import { OpfsSyncWriter } from '../opfs-sync-writer.js';
 import { pumpZstdFile } from '../zstd-file-pump.js';
 import { createSQLiteHeaderValidator } from '../sqlite-header.js';
@@ -18,6 +19,8 @@ let partialInstallations = new Set();
 let currentDictionary = null;
 let currentEntry = null;
 let currentFields = [];
+let currentOutgoing = [];
+let entryLoad = 0;
 let editMode = false;
 let pageOffset = 0;
 let hasMore = false;
@@ -64,6 +67,7 @@ function pushRoute() {
   history.pushState({ pocket: true, depth: routeStack.length }, '', location.href);
 }
 async function restorePrevious() {
+  ++entryLoad;
   const previous = routeStack.pop();
   if (!previous) { showScreen('home-screen'); return; }
   currentEntry = null; editMode = false;
@@ -234,6 +238,14 @@ function renderField(field) {
       for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
     }
   }
+  if (!editMode && currentDictionary?.id === 'pathologies') {
+    const links = currentOutgoing.filter((row) => row.fieldId === Number(field.field_key));
+    if (links.length) {
+      const list = el('div', 'field-relations');
+      for (const relation of links) appendRelation(list, relation);
+      content.append(list);
+    }
+  }
   details.append(summary, content);
   details.dataset.fieldKey = field.field_key;
   details.dataset.originalValue = JSON.stringify(raw ?? null);
@@ -354,61 +366,70 @@ function renderRelations(node, rows, target = 'target') {
   }
   node.replaceChildren();
   if (!rows.length) { node.append(el('p', 'pocket-muted', 'Aucune relation enregistrée dans les dictionnaires installés.')); return; }
-  for (const relation of rows) {
-    const incoming = target === 'source';
-    const dictId = incoming ? (relation.sourceDictionary || relation.source_dictionary_code || relation.source_dictionary) : (relation.targetDictionary || relation.target_dictionary_code || relation.target_dictionary || currentDictionary.id);
-    const entryId = incoming ? (relation.sourceId || relation.source_entry_id || relation.entry_id) : (relation.targetId || relation.target_entry_id || relation.related_entry_id);
-    const endpointTitle = incoming ? (relation.sourceTitle || relation.source_title) : (relation.targetTitle || relation.target_title);
-    const row = el('button', 'relation-row');
-    row.type = 'button';
-    const available = installed.some((item) => item.id === dictId);
-    const left = el('span');
-    const heading = el('strong', '', endpointTitle || labelFor(dictId) + ' · ' + String(entryId || 'cible absente'));
-    left.append(heading);
-    if (available && entryId && !endpointTitle) {
-      if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
-      else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
-    }
-    if (endpointTitle || available) left.append(el('small', 'relation-note', labelFor(dictId)));
-    if (relation.relation_type) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
-    left.style.minWidth = '0';
-    left.style.overflowWrap = 'anywhere';
-    if (!available) left.append(el('small', 'relation-note', 'Dictionnaire non installé'));
-    row.append(left, el('span', 'result-arrow', available ? '›' : '…'));
-    row.disabled = !available || !entryId;
-    row.title = available ? (incoming ? 'Ouvrir la fiche source' : 'Ouvrir la fiche cible') : 'Dictionnaire non installé';
-    if (available && entryId) row.addEventListener('click', () => { pushRoute(); void loadEntry(dictId, entryId, false); });
-    node.append(row);
-    if (relation.note) {
-      const note = el('details', 'source-details');
-      note.style.overflowWrap = 'anywhere';
-      note.append(el('summary', '', 'Justification documentaire'), el('p', '', relation.note));
-      node.append(note);
-    }
+  for (const relation of rows) appendRelation(node, relation, target === 'source');
+}
+
+function appendRelation(node, relation, incoming = false) {
+  const dictId = incoming ? (relation.sourceDictionary || relation.source_dictionary_code || relation.source_dictionary) : (relation.targetDictionary || relation.target_dictionary_code || relation.target_dictionary || currentDictionary.id);
+  const entryId = incoming ? (relation.sourceId || relation.source_entry_id || relation.entry_id) : (relation.targetId || relation.target_entry_id || relation.related_entry_id);
+  const endpointTitle = incoming ? (relation.sourceTitle || relation.source_title) : (relation.targetTitle || relation.target_title);
+  const row = el('button', 'relation-row');
+  row.type = 'button';
+  const available = installed.some((item) => item.id === dictId);
+  const left = el('span');
+  const heading = el('strong', '', endpointTitle || labelFor(dictId) + ' · ' + String(entryId || 'cible absente'));
+  left.append(heading);
+  if (available && entryId && !endpointTitle) {
+    if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
+    else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
+  }
+  if (endpointTitle || available) left.append(el('small', 'relation-note', labelFor(dictId)));
+  if (relation.relation_type && !node.classList.contains('field-relations')) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
+  left.style.minWidth = '0';
+  left.style.overflowWrap = 'anywhere';
+  if (!available) left.append(el('small', 'relation-note', 'Dictionnaire non installé'));
+  row.append(left, el('span', 'result-arrow', available ? '›' : '…'));
+  row.disabled = !available || !entryId;
+  row.title = available ? (incoming ? 'Ouvrir la fiche source' : 'Ouvrir la fiche cible') : 'Dictionnaire non installé';
+  if (available && entryId) row.addEventListener('click', () => { pushRoute(); void loadEntry(dictId, entryId, false); });
+  node.append(row);
+  if (relation.note) {
+    const note = el('details', 'source-details');
+    note.style.overflowWrap = 'anywhere';
+    note.append(el('summary', '', 'Justification documentaire'), el('p', '', relation.note));
+    node.append(note);
   }
 }
 async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
-  currentDictionary = DICTIONARIES.find((d) => d.id === dictionaryId) || null;
-  if (!currentDictionary) { statusMessage($('#entry-message'), 'Dictionnaire cible inconnu.', true); return; }
+  const request = ++entryLoad;
+  const dictionary = DICTIONARIES.find((d) => d.id === dictionaryId);
+  if (!dictionary) { statusMessage($('#entry-message'), 'Dictionnaire cible inconnu.', true); return; }
   try {
-    const data = await rpc('entry', { dictionaryId, entryId });
+    const [data, outgoing] = await Promise.all([
+      rpc('entry', { dictionaryId, entryId }),
+      rpc('outgoing', { dictionaryId, entryId })
+    ]);
+    if (request !== entryLoad) return;
     if (!data?.entry) throw new Error('Fiche absente.');
+    currentDictionary = dictionary;
     currentEntry = data.entry;
     currentFields = data.fields || [];
+    currentOutgoing = outgoing || [];
     editMode = false;
     showScreen('entry-screen');
-    renderEntry(data);
-    const [sources, outgoing, incoming] = await Promise.all([
+    renderEntry();
+    for (const selector of ['#entry-sources', '#outgoing-relations', '#incoming-relations']) $(selector).replaceChildren();
+    $('#pathology-notice').hidden = dictionaryId !== 'pathologies';
+    const [sources, incoming] = await Promise.all([
       rpc('sources', { dictionaryId, entryId }),
-      rpc('outgoing', { dictionaryId, entryId }),
       rpc('incoming', { dictionaryId, entryId })
     ]);
+    if (request !== entryLoad || $('#entry-screen').hidden) return;
     renderSources(sources || []);
     renderRelations($('#outgoing-relations'), outgoing || []);
     renderRelations($('#incoming-relations'), incoming || [], 'source');
-    $('#pathology-notice').hidden = dictionaryId !== 'pathologies';
     statusMessage($('#entry-message'), '');
-  } catch (error) { statusMessage($('#entry-message'), 'Ouverture impossible : ' + error.message, true); }
+  } catch (error) { if (request === entryLoad) statusMessage($('#entry-message'), 'Ouverture impossible : ' + error.message, true); }
 }
 function renderEntry() {
   $('#entry-dictionary').textContent = currentDictionary?.label || '';
@@ -425,7 +446,8 @@ function renderEntry() {
   const emptyFields = [];
   for (const field of currentFields) {
     if (!editMode && currentDictionary?.id === 'anatomie' && /extraits sources/i.test(field.label || '') && field.content) continue;
-    if (!editMode && (!field.hasRow || field.content == null || formatValue(field.content).trim() === '')) { emptyFields.push(field); continue; }
+    const hasLinks = currentDictionary?.id === 'pathologies' && currentOutgoing.some((row) => row.fieldId === Number(field.field_key));
+    if (!editMode && !hasLinks && (!field.hasRow || field.content == null || formatValue(field.content).trim() === '')) { emptyFields.push(field); continue; }
     const details = renderField(field);
     details.open = true;
     if (editMode) {
@@ -491,6 +513,9 @@ function renderInstallRow(dictionary, record) {
     details.append(download);
   }
   details.append(el('small', '', record ? (record.modified ? 'Disponible · modifié localement' : 'Disponible') + ' • ' + formatBytes(record.bytes) : (partialInstallations.has(dictionary.id) ? 'Installation interrompue · reprenable' : 'Non installé')));
+  if (record && record.sqliteSha256 !== dictionary.sqliteSha256) {
+    details.append(el('small', '', 'Version précédente conservée sur cet appareil. Les nouveaux renvois sont dans l’archive candidate.'));
+  }
   const button = el('button', record ? 'pocket-secondary' : 'pocket-primary', record ? 'Ouvrir' : (partialInstallations.has(dictionary.id) ? 'Reprendre' : 'Installer'));
   button.type = 'button';
   button.addEventListener('click', () => {
@@ -706,12 +731,7 @@ $('#dictionary-file').addEventListener('change', async () => {
   }
 });
 
-const idb = new Promise((resolve, reject) => {
-  const request = indexedDB.open('climat-v5-ios-preview-data', 1);
-  request.onupgradeneeded = () => request.result.createObjectStore('dictionaries', { keyPath: 'id' });
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-});
+const idb = installRecordsDb();
 async function saveInstallRecord(record) {
   const db = await idb;
   await new Promise((resolve, reject) => {
@@ -738,14 +758,16 @@ async function listVerifiedInstalled() {
   for (const dictionary of DICTIONARIES) {
     const file = fileById.get(dictionary.id);
     const record = recordById.get(dictionary.id);
-    if (file && (!record || record.sqliteSha256 !== dictionary.sqliteSha256 || file.bytes < dictionary.sqliteBytes)) {
+    const version = record && installedDistribution(dictionary, record.sqliteSha256);
+    if (file && (!version || record.fileName !== file.fileName || file.bytes < version.sqliteBytes)) {
       partialInstallations.add(dictionary.id);
     }
   }
   installed = DICTIONARIES.flatMap((dictionary) => {
     const file = fileById.get(dictionary.id);
     const record = recordById.get(dictionary.id);
-    if (!file || !record || record.fileName !== file.fileName || record.sqliteSha256 !== dictionary.sqliteSha256 || file.bytes < dictionary.sqliteBytes) return [];
+    const version = record && installedDistribution(dictionary, record.sqliteSha256);
+    if (!file || !version || record.fileName !== file.fileName || file.bytes < version.sqliteBytes) return [];
     return [{ ...file, ...record, bytes: file.bytes }];
   });
   return installed;
