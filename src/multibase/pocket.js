@@ -208,7 +208,11 @@ function renderField(field) {
       const headings = new Set(['Définition anatomique','Fonction biologique','Localisation / latéralité','Décodage symbolique / Explication du décodage']);
       for (const line of value.split(/\n/)) {
         if (!line.trim()) continue;
-        if (headings.has(line.trim().replace(/:$/, ''))) {
+        if (line.trim() === 'Reprise historique CliMat V4 — sources primaires non revalidées dans cette intégration.') {
+          const provenance = el('details', 'source-details');
+          provenance.append(el('summary', '', 'Provenance et statut documentaire'), el('p', '', line.trim()));
+          content.append(provenance);
+        } else if (headings.has(line.trim().replace(/:$/, ''))) {
           const heading = el('h4', '', line.trim().replace(/:$/, ''));
           heading.style.margin = '1em 0 .35em';
           content.append(heading);
