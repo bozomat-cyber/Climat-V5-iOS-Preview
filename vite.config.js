@@ -4,34 +4,26 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
-function publicAssets(directory = resolve(dirname(fileURLToPath(import.meta.url)), 'public')) {
+function builtAssets(outputDir, directory = outputDir) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = resolve(directory, entry.name);
-    return entry.isDirectory() ? publicAssets(path) : [relative(resolve(dirname(fileURLToPath(import.meta.url)), 'public'), path).replaceAll('\\', '/')];
+    if (entry.isDirectory()) return builtAssets(outputDir, path);
+    if (!/\.(js|css|wasm|svg|webmanifest|png|html|json|gz)$/.test(entry.name)) return [];
+    return [relative(outputDir, path).replaceAll('\\', '/')];
   });
 }
 
-function precacheAssets() {
+function finalizeServiceWorkerCache() {
   return {
-    name: 'climat-precache-assets',
-    generateBundle(_options, bundle) {
-      const assets = [...new Set([
-        ...Object.keys(bundle).filter((name) => /(\.js|\.css|\.wasm|\.svg|\.webmanifest|\.png|\.html|\.json|\.gz)$/.test(name)),
-        ...publicAssets()
-      ])].sort();
-      assets.push('manifest.webmanifest', 'icon.svg', 'icon-180.png', 'pocket.html', 'precache-manifest.json');
-      this.emitFile({ type: 'asset', fileName: 'precache-manifest.json', source: JSON.stringify(assets) });
-    }
-  };
-}
-
-function fingerprintServiceWorkerCache() {
-  return {
-    name: 'climat-version-service-worker-cache',
+    name: 'climat-finalize-service-worker-cache',
     writeBundle(outputOptions) {
       const outputDir = outputOptions.dir;
       if (!outputDir) throw new Error('Vite did not provide an output directory for the service worker.');
-      const manifest = readFileSync(resolve(outputDir, 'precache-manifest.json'));
+      const manifestPath = resolve(outputDir, 'precache-manifest.json');
+      // Vite can remove intermediate chunks after generateBundle.
+      const assets = [...new Set([...builtAssets(outputDir), 'precache-manifest.json'])].sort();
+      const manifest = JSON.stringify(assets);
+      writeFileSync(manifestPath, manifest);
       const workerPath = resolve(outputDir, 'sw.js');
       const worker = readFileSync(workerPath, 'utf8');
       const normalizedWorker = worker.replace(/const CACHE_NAME = ['\"]climat-v5-ios-pocket-[^'\"]+['\"];?/, "const CACHE_NAME = 'climat-v5-ios-pocket';");
@@ -68,6 +60,6 @@ export default defineConfig({
       }
     }
   },
-  plugins: [precacheAssets(), fingerprintServiceWorkerCache()],
+  plugins: [finalizeServiceWorkerCache()],
   worker: { format: 'es' }
 });
