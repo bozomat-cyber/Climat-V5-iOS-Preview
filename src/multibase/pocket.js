@@ -506,8 +506,9 @@ function renderInstallRow(dictionary, record) {
   details.append(el('strong', '', dictionary.label));
   details.append(el('small', '', dictionary.entries.toLocaleString('fr-FR') + ' entrées · archive ' + formatBytes(dictionary.archiveBytes) + ' · SQLite ' + formatBytes(dictionary.sqliteBytes)));
   if (dictionary.downloadUrl) {
-    const download = el('a', 'pocket-link', 'Télécharger l’archive vérifiée');
-    download.href = dictionary.downloadUrl;
+    const downloadLabel = dictionary.releaseUrl ? 'Ouvrir la release de ' : 'Télécharger ';
+    const download = el('a', 'pocket-link', downloadLabel + dictionary.label);
+    download.href = dictionary.releaseUrl || dictionary.downloadUrl;
     download.target = '_blank';
     download.rel = 'noopener noreferrer';
     details.append(download);
