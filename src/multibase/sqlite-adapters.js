@@ -21,7 +21,7 @@ const REQUIRED = Object.freeze({
     source_catalog: ['source_id', 'source_name', 'source_kind', 'source_url', 'bibliographic_reference', 'payload_json']
   },
   pathologies: {
-    entries: ['id', 'dictionary_code', 'title', 'status', 'source_entry_json'],
+    entries: ['id', 'dictionary_code', 'title', 'normalized_title', 'status', 'source_entry_json'],
     field_definitions: ['field_id', 'label'],
     field_values: ['entry_id', 'field_id', 'content_json', 'notes', 'research_status', 'source_refs_json'],
     field_sources: ['entry_id', 'field_id', 'ordinal', 'source_ref_json', 'source_id'],
@@ -57,7 +57,7 @@ export function validateDictionaryDatabase(db, dictionary) {
   const userVersion = Number(db.selectValue('PRAGMA user_version') || 0);
   if (userVersion !== 0) throw new Error('Version SQLite inattendue pour le dictionnaire gelé.');
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
-  const dictionaryRow = kind === 'anatomie'
+  const dictionaryRow = kind !== 'common'
     ? db.selectObject('SELECT dictionary_code AS code FROM entries WHERE dictionary_code=? LIMIT 1', [code])
     : db.selectObject('SELECT code FROM dictionaries WHERE code=? LIMIT 1', [code]);
   if (!dictionaryRow) throw new Error('La SQLite ne correspond pas au dictionnaire ' + dictionary.id + '.');
