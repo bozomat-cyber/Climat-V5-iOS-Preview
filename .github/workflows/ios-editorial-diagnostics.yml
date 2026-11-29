@@ -1,0 +1,39 @@
+name: iOS independent regression diagnostics
+on:
+  push:
+    branches: [ios-editorial-integration-20261129]
+    paths: ['.github/workflows/ios-editorial-diagnostics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Inventory and execute individual tests
+        run: |
+          git ls-files scripts src .github/workflows
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {spawnSync} from 'node:child_process';
+          const scripts=JSON.parse(fs.readFileSync('package.json','utf8')).scripts;
+          const results=[];
+          for(const [name,command] of Object.entries(scripts)){
+            if(!name.startsWith('test:')||name==='test:preflight'||name==='test:multibase-build'||name.startsWith('test:real')||name.startsWith('test:schema'))continue;
+            const files=command.match(/(?:scripts|src)\/[\w./-]+\.(?:mjs|js|py)/g)||[];
+            const missing=files.filter(f=>!fs.existsSync(f));
+            if(missing.length){results.push({name,status:'missing',missing});continue;}
+            const r=spawnSync('npm',['run',name],{stdio:'inherit',timeout:120000});
+            results.push({name,status:r.status===0?'passed':'failed'});
+          }
+          console.log(JSON.stringify(results,null,2));
+          if(results.some(r=>r.status!=='passed'))process.exitCode=1;
+          JS
+      - name: Build application
+        if: always()
+        run: npm run build
