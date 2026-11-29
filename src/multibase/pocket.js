@@ -208,8 +208,8 @@ function renderField(field) {
       const headings = new Set(['Définition anatomique','Fonction biologique','Localisation / latéralité','Décodage symbolique / Explication du décodage']);
       for (const line of value.split(/\n/)) {
         if (!line.trim()) continue;
-        if (headings.has(line.trim())) {
-          const heading = el('h4', '', line.trim());
+        if (headings.has(line.trim().replace(/:$/, ''))) {
+          const heading = el('h4', '', line.trim().replace(/:$/, ''));
           heading.style.margin = '1em 0 .35em';
           content.append(heading);
         } else if (/^\[Source historique V3\.46\.3\s*:.*\]$/.test(line.trim())) {
