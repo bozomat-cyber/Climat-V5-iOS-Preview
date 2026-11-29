@@ -204,7 +204,11 @@ export function getDictionarySources(db, dictionary, entryId) {
   if (dictionary.id === 'anatomie') {
     return db.selectObjects('SELECT a.entry_id,a.field_key,a.ordinal,a.source_id,a.excerpt,a.consulted_at,json_extract(a.payload_json,\'$.name\') AS source_name,json_extract(a.payload_json,\'$.source_kind\') AS source_kind,json_extract(a.payload_json,\'$.url\') AS source_url,json_extract(a.payload_json,\'$.bibliographic_reference\') AS bibliographic_reference,a.payload_json FROM source_associations a WHERE a.entry_id=? ORDER BY a.field_key,a.ordinal', [entryId]);
   }
-  return db.selectObjects('SELECT fs.entry_id,fs.field_key,fs.source_id,fs.excerpt,fs.consulted_at,s.name,s.source_kind,s.url,s.bibliographic_reference FROM field_sources fs LEFT JOIN sources s ON s.id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_key,fs.source_id', [entryId]);
+  const sources = db.selectObjects('SELECT fs.entry_id,fs.field_key,fs.source_id,fs.excerpt,fs.consulted_at,s.name,s.source_kind,s.url,s.bibliographic_reference FROM field_sources fs LEFT JOIN sources s ON s.id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_key,fs.source_id', [entryId]);
+  if (dictionary.id === 'prenoms' && inspectTables(db).has('prenoms_documentary_notes')) {
+    sources.push(...db.selectObjects("SELECT field_key,note AS excerpt,'Note documentaire' AS name FROM prenoms_documentary_notes WHERE entry_id=? ORDER BY field_key", [entryId]));
+  }
+  return sources;
 }
 
 // The pocket databases retain the original entry_links alongside the resolved cross-dictionary rows.
@@ -282,8 +286,10 @@ export function findIncomingFromDictionary(db, sourceDictionary, targetDictionar
       const record = decodeJson(row.record_json);
       for (const relation of (Array.isArray(record) ? record : [record])) {
         if (!relation) continue;
-        if (normalizeCode(relation.target_dictionary || row.target_dictionary) === targetDictionary.id && id(relation.target_entry_id) === id(targetId)) {
-          rows.push({ ...relation, sourceDictionary: normalizeCode(relation.source_dictionary || row.source_dictionary), targetDictionary: targetDictionary.id, sourceId: id(relation.source_entry_id), targetId: id(relation.target_entry_id), sourceTable: 'external_relation_archive' });
+        const sourceId = relation.source_entry_id ?? (sourceDictionary.id === 'prenoms' ? relation.entry_id : null);
+        const relatedId = relation.target_entry_id ?? (sourceDictionary.id === 'prenoms' ? relation.related_entry_id : null);
+        if (sourceId != null && relatedId != null && normalizeCode(relation.target_dictionary || row.target_dictionary) === targetDictionary.id && id(relatedId) === id(targetId)) {
+          rows.push({ ...relation, sourceDictionary: normalizeCode(relation.source_dictionary || row.source_dictionary), targetDictionary: targetDictionary.id, sourceId: id(sourceId), targetId: id(relatedId), sourceTable: 'external_relation_archive' });
         }
       }
     }

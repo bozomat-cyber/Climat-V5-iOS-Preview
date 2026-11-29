@@ -102,3 +102,6 @@ progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-colo
 
 /* Compact reading cards; preserve body text and editing layout. */
 .field-card{margin:8px 0}.field-card summary{font-size:15px;padding:10px 12px}.field-content{padding:0 12px 12px}.pocket-panel{padding:12px;margin:9px 0}.pocket-panel summary{font-size:15px}.relation-fold[open]>summary{margin-bottom:10px}.empty-fields>.field-card{margin:6px 10px}.field-content p{margin-bottom:10px}
+
+.birth-statistics{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:0}
+.birth-statistics dd{margin:0;font-variant-numeric:tabular-nums}

@@ -234,6 +234,17 @@ function renderField(field) {
         }
       }
       content.append(...documentary);
+    } else if (currentDictionary?.id === 'prenoms' && !editMode) {
+      for (const paragraph of value.split(/\n\s*\n/)) {
+        const lines = paragraph.split('\n');
+        const heading = /^\*\*(.+?)\*\*$/.exec(lines[0].trim());
+        if (heading) {
+          content.append(el('h4', '', heading[1]));
+          if (lines.length > 1) content.append(el('p', '', lines.slice(1).join('\n')));
+        } else if (paragraph.trim()) {
+          content.append(el('p', '', paragraph));
+        }
+      }
     } else {
       for (const paragraph of value.split(/\n\s*\n/)) content.append(el('p', '', paragraph));
     }
@@ -252,9 +263,85 @@ function renderField(field) {
   details.dataset.hasRow = String(Boolean(field.hasRow));
   return details;
 }
+const prenomsSourceSections = [
+  ['Origine et étymologie', key => key === 'origine_etymologie'],
+  ['Anagrammes', key => key === 'anagrammes'],
+  ['Décodage symbolique', key => key === 'decodage_symbolique'],
+  ['Personnages', key => key === 'personnages'],
+  ['Statistiques INSEE', key => key.startsWith('insee_')],
+  ['Archives documentaires', () => true]
+];
+
+function renderPrenomsSources(root, rows) {
+  const sections = new Map();
+  function sectionFor(label) {
+    if (!sections.has(label)) {
+      const section = el('details', 'source-category');
+      section.append(el('summary', '', label));
+      sections.set(label, section);
+    }
+    return sections.get(label);
+  }
+  for (const row of rows) {
+    const [label] = prenomsSourceSections.find(([, matches]) => matches(String(row.field_key || '')));
+    const source = el('details', 'source-item');
+    source.append(el('summary', '', row.name || 'Source documentaire'));
+    if (row.url && /^https?:\/\//i.test(row.url)) {
+      const link = el('a', '', 'Consulter la source');
+      link.href = row.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      source.append(link);
+    }
+    for (const value of [row.excerpt, row.bibliographic_reference]) {
+      if (value) source.append(el('p', 'field-content', value));
+    }
+    sectionFor(label).append(source);
+  }
+  const extract = currentFields.find(field => field.field_key === 'extraits_sources');
+  if (extract?.content) {
+    const full = el('details', 'source-item');
+    full.append(el('summary', '', 'Extraits originaux'), el('p', 'field-content', extract.content));
+    sectionFor('Archives documentaires').append(full);
+  }
+  for (const [label] of prenomsSourceSections) {
+    if (sections.has(label)) root.append(sections.get(label));
+  }
+  if (!sections.size) root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche.'));
+}
+
+function renderBirthStatistics(fields) {
+  const labels = { insee_total: 'Total', insee_hommes: 'Hommes', insee_femmes: 'Femmes', insee_pic_annee: 'Année du pic' };
+  const rows = fields.filter(field => /\S/.test(String(field.content ?? '')));
+  if (!rows.length) return null;
+  const section = el('details', 'field-card');
+  section.open = true;
+  section.append(el('summary', '', 'Statistiques de naissance'));
+  section.dataset.birthStatistics = '';
+  const body = el('dl', 'field-content birth-statistics');
+  for (const field of rows) {
+    const text = String(field.content);
+    const value = field.field_key !== 'insee_pic_annee' && /^\d+$/.test(text)
+      ? new Intl.NumberFormat('fr-FR').format(Number(text))
+      : text;
+    body.append(el('dt', '', labels[field.field_key]), el('dd', '', value));
+  }
+  section.append(body);
+  return section;
+}
+
 function renderSources(rows) {
   const root = $('#entry-sources');
   root.replaceChildren();
+  if (currentDictionary?.id === 'prenoms') {
+    renderPrenomsSources(root, rows);
+    const period = rows.find(row => String(row.field_key).startsWith('insee_') && /INSEE/.test(row.name || ''))?.name.match(/\b\d{4}[–-]\d{4}\b/)?.[0];
+    const statistics = $('#entry-content [data-birth-statistics]');
+    if (period && statistics && !statistics.querySelector('.birth-period')) {
+      statistics.append(el('p', 'field-content birth-period', 'Période INSEE ' + period));
+    }
+    return;
+  }
   const extracts = currentDictionary?.id === 'anatomie' ? currentFields.filter(f => /extraits sources/i.test(f.label || '') && f.content) : [];
   if (!rows.length) root.append(el('p', 'pocket-muted', 'Aucune source associée à cette fiche dans cette base.'));
   const groups = new Map();
@@ -419,7 +506,7 @@ async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
     showScreen('entry-screen');
     renderEntry();
     for (const selector of ['#entry-sources', '#outgoing-relations', '#incoming-relations']) $(selector).replaceChildren();
-    $('#pathology-notice').hidden = dictionaryId !== 'pathologies';
+    $('#pathology-notice').hidden = !['pathologies', 'prenoms'].includes(dictionaryId);
     const [sources, incoming] = await Promise.all([
       rpc('sources', { dictionaryId, entryId }),
       rpc('incoming', { dictionaryId, entryId })
@@ -444,7 +531,12 @@ function renderEntry() {
   const container = $('#entry-content');
   container.replaceChildren();
   const emptyFields = [];
-  for (const field of currentFields) {
+  const readingPrenoms = currentDictionary?.id === 'prenoms' && !editMode;
+  const prenomsOrder = ['origine_etymologie', 'anagrammes', 'decodage_symbolique', 'personnages'];
+  const readingFields = readingPrenoms
+    ? prenomsOrder.map(key => currentFields.find(field => field.field_key === key)).filter(Boolean)
+    : currentFields;
+  for (const field of readingFields) {
     if (!editMode && currentDictionary?.id === 'anatomie' && /extraits sources/i.test(field.label || '') && field.content) continue;
     const hasLinks = currentDictionary?.id === 'pathologies' && currentOutgoing.some((row) => row.fieldId === Number(field.field_key));
     if (!editMode && !hasLinks && (!field.hasRow || field.content == null || formatValue(field.content).trim() === '')) { emptyFields.push(field); continue; }
@@ -459,6 +551,12 @@ function renderEntry() {
       details.open = true;
     }
     container.append(details);
+  }
+  if (readingPrenoms) {
+    const statistics = currentFields.filter(field => field.field_key.startsWith('insee_'));
+    const block = renderBirthStatistics(statistics);
+    if (block) container.append(block);
+    else if (statistics.length) emptyFields.push({ label: 'Statistiques de naissance' });
   }
   if (emptyFields.length) {
     const group = el('details', 'field-card empty-fields');
