@@ -617,13 +617,13 @@ async function installSelectedFile(file, dictionaryId) {
   if (file.size !== expectedSourceBytes) throw new Error('Taille du fichier non conforme au manifeste de ' + dictionary.label + ' : ' + file.size + ' octets reçus, ' + expectedSourceBytes + ' attendus (' + (compressed ? 'Zstandard' : 'SQLite') + ').');
   const fileName = 'climat-v5-ios-preview-dict-' + (dictionaryId === 'resolutions' ? 'resolutions-pocket-v1' : dictionaryId) + '.sqlite';
   const root = await getRoot();
+  if (installed.some((x) => x.id === dictionaryId)) throw new Error('Ce dictionnaire est déjà disponible et ne sera pas remplacé.');
   let existing = null, resumeBytes = 0;
   try {
     const handle = await root.getFileHandle(fileName);
     existing = await handle.getFile();
     resumeBytes = existing.size;
     if (resumeBytes > dictionary.sqliteBytes) throw new Error('Le fichier local dépasse la taille SQLite attendue; il est conservé pour inspection.');
-    if (installed.some((x) => x.id === dictionaryId)) throw new Error('Ce dictionnaire est déjà disponible et ne sera pas remplacé.');
     if (resumeBytes && !compressed && !(await prefixMatches(file, existing, resumeBytes))) {
       throw new Error('Le fichier choisi diffère du début de l’installation interrompue. Le fichier local est conservé.');
     }
@@ -699,6 +699,9 @@ async function installSelectedFile(file, dictionaryId) {
     if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
     await rpc('close');
     await saveInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
+    if (dictionaryId === 'pathologies') {
+      await rpc('releasePathologiesStagingCopy').catch(error => console.warn('Copie temporaire conservée', error));
+    }
     installed = await listVerifiedInstalled();
     renderDictionaryCards(); await renderInstallList();
     statusMessage($('#install-message'), dictionary.label + ' est installé et vérifié.');
@@ -722,6 +725,7 @@ $('#dictionary-file').addEventListener('change', async () => {
   const target = installTarget; installTarget = null;
   const buttons = document.querySelectorAll('.install-row button'); buttons.forEach((button) => { button.disabled = true; });
   try {
+    await rpc('releasePathologiesStagingCopy').catch(error => console.warn('Copie temporaire conservée', error));
     await installSelectedFile(file, target);
   } catch (error) {
     statusMessage($('#install-message'), 'Installation interrompue ou refusée : ' + error.message, true);

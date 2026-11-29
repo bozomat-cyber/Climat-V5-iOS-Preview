@@ -1,8 +1,10 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
 import { inspectWasmResponse } from '../wasm-response.js';
 import { DICTIONARIES, installedDistribution } from './catalog.js';
-import { readInstallRecord } from './install-records.js';
+import { markInstallStoredInPool, readInstallRecord } from './install-records.js';
 import {
   editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry,
   getDictionarySources, getOutgoingRelations, searchDictionary, validateDictionaryDatabase
@@ -103,11 +105,6 @@ async function openDictionary(dictionaryId) {
   if (activeId === dictionaryId && activeDb?.isOpen()) return { db: activeDb, dictionary, fileName, validation: activeValidation, bytes: activeBytes };
   await closeActive();
   const root = await rootDirectory();
-  const handle = await root.getFileHandle(fileName);
-  const file = await handle.getFile();
-  if (file.size < 100) throw new Error('Le fichier installé est incomplet ou trop petit.');
-  const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
-  if (header !== 'SQLite format 3\u0000') throw new Error('L’en-tête du fichier ne correspond pas à SQLite.');
   await ensureSQLite();
   const record = await readInstallRecord(dictionaryId);
   const version = record?.fileName === fileName ? installedDistribution(dictionary, record.sqliteSha256) : dictionary;
@@ -121,35 +118,86 @@ async function openDictionary(dictionaryId) {
     ? await existingDictionaryPool(root, dictionaryId)
     : null;
   let db;
+  let bytes = version.sqliteBytes;
   if (previousPool?.getFileNames().includes(logical)) {
     db = new previousPool.OpfsSAHPoolDb(logical, 'w');
-  } else if (supportsNative) {
-    db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
   } else {
-    if (!supportsPool) throw new Error('SAHPOOL indisponible.');
-    if (file.size !== version.sqliteBytes) throw new Error('SQLite incomplète.');
-    const pool = previousPool ?? await dictionaryPool(dictionaryId);
-    if (!pool.getFileNames().includes(logical)) {
-      let offset = 0;
-      await pool.importDb(logical, async () => {
-        if (offset >= file.size) return undefined;
-        const end = Math.min(file.size, offset + 1024*1024);
-        const chunk = new Uint8Array(await file.slice(offset,end).arrayBuffer());
-        offset = end;
-        return chunk;
-      });
-      if (offset !== file.size) throw new Error('Import progressif incomplet.');
+    if (record?.storage === 'pool') throw new Error('La copie SQLite active est introuvable.');
+    const handle = await root.getFileHandle(fileName);
+    const file = await handle.getFile();
+    if (file.size < 100) throw new Error('Le fichier installé est incomplet ou trop petit.');
+    const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
+    if (header !== 'SQLite format 3\u0000') throw new Error('L’en-tête du fichier ne correspond pas à SQLite.');
+    bytes = file.size;
+    if (supportsNative) {
+      db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
+    } else {
+      if (!supportsPool) throw new Error('SAHPOOL indisponible.');
+      if (file.size !== version.sqliteBytes) throw new Error('SQLite incomplète.');
+      const pool = previousPool ?? await dictionaryPool(dictionaryId);
+      if (!pool.getFileNames().includes(logical)) {
+        let offset = 0;
+        await pool.importDb(logical, async () => {
+          if (offset >= file.size) return undefined;
+          const end = Math.min(file.size, offset + 1024*1024);
+          const chunk = new Uint8Array(await file.slice(offset,end).arrayBuffer());
+          offset = end;
+          return chunk;
+        });
+        if (offset !== file.size) throw new Error('Import progressif incomplet.');
+      }
+      db = new pool.OpfsSAHPoolDb(logical, 'w');
     }
-    db = new pool.OpfsSAHPoolDb(logical, 'w');
   }
   try {
     const validation = validateDictionaryDatabase(db, dictionary);
-    activeDb = db; activeId = dictionaryId; activeFile = fileName; activeValidation = validation; activeBytes = file.size;
-    return { db, dictionary, fileName, validation, bytes: file.size };
+    activeDb = db; activeId = dictionaryId; activeFile = fileName; activeValidation = validation; activeBytes = bytes;
+    return { db, dictionary, fileName, validation, bytes };
   } catch (error) {
     try { db.close(); } catch { /* close failed database */ }
     throw error;
   }
+}
+
+async function releasePathologiesStagingCopy() {
+  const dictionaryId = 'pathologies';
+  const dictionary = dictionaryFor(dictionaryId);
+  const fileName = fileNameFor(dictionaryId);
+  const record = await readInstallRecord(dictionaryId);
+  if (record?.fileName !== fileName || record.sqliteSha256 !== dictionary.sqliteSha256) return false;
+  const root = await rootDirectory();
+  let file;
+  try {
+    file = await (await root.getFileHandle(fileName)).getFile();
+  } catch (error) {
+    if (error.name === 'NotFoundError') return false;
+    throw error;
+  }
+  if (file.size !== dictionary.sqliteBytes) return false;
+  await closeActive();
+  await ensureSQLite();
+  if (typeof sqlite3.installOpfsSAHPoolVfs !== 'function') return false;
+  const pool = await existingDictionaryPool(root, dictionaryId);
+  const logical = '/' + dictionaryId + '-' + record.sqliteSha256 + '.sqlite';
+  if (!pool?.getFileNames().includes(logical)) return false;
+  const db = new pool.OpfsSAHPoolDb(logical, 'w');
+  try {
+    validateDictionaryDatabase(db, dictionary);
+    if (db.selectValue('PRAGMA quick_check') !== 'ok') return false;
+  } finally {
+    db.close();
+  }
+  const digest = sha256.create();
+  const step = 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += step) {
+    digest.update(new Uint8Array(await file.slice(offset, offset + step).arrayBuffer()));
+  }
+  if (bytesToHex(digest.digest()) !== record.sqliteSha256) return false;
+  await markInstallStoredInPool(record);
+  const current = await (await root.getFileHandle(fileName)).getFile();
+  if (current.lastModified !== file.lastModified || current.size !== file.size) return false;
+  await root.removeEntry(fileName);
+  return true;
 }
 
 async function listInstalled() {
@@ -164,6 +212,15 @@ async function listInstalled() {
     if (!dictionary) continue;
     const file = await handle.getFile();
     installed.set(dictionaryId, { id: dictionaryId, bytes: file.size, lastModified: file.lastModified, fileName: name });
+  }
+  if (!installed.has('pathologies')) {
+    const record = await readInstallRecord('pathologies');
+    if (record?.storage === 'pool') {
+      await ensureSQLite();
+      const pool = await existingDictionaryPool(root, record.id);
+      const logical = '/' + record.id + '-' + record.sqliteSha256 + '.sqlite';
+      if (pool?.getFileNames().includes(logical)) installed.set(record.id, record);
+    }
   }
   return [...installed.values()];
 }
@@ -249,6 +306,7 @@ async function deleteDictionary(dictionaryId) {
   return {deleted: true, beforeBytes, afterBytes, removedBytes: beforeBytes - afterBytes};
 }
 async function execute(type, payload = {}) {
+  if (type === 'releasePathologiesStagingCopy') return releasePathologiesStagingCopy();
   if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
   if (type === 'status') {
     const installed = await listInstalled();

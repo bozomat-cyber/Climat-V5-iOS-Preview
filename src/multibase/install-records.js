@@ -18,3 +18,23 @@ export async function readInstallRecord(dictionaryId) {
     request.onerror = () => reject(request.error);
   });
 }
+
+export async function markInstallStoredInPool(record) {
+  const db = await installRecordsDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('dictionaries', 'readwrite');
+    const store = tx.objectStore('dictionaries');
+    const request = store.get(record.id);
+    request.onsuccess = () => {
+      const current = request.result;
+      if (!current || current.installedAt !== record.installedAt || current.sqliteSha256 !== record.sqliteSha256) {
+        tx.abort();
+        return;
+      }
+      store.put({ ...current, storage: 'pool' });
+    };
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error ?? new Error('L’installation locale a changé.'));
+    tx.onerror = () => reject(tx.error);
+  });
+}
