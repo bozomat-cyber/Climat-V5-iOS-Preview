@@ -189,7 +189,13 @@ async function openDictionary(dictionaryId) {
   currentDictionary = dictionary; currentEntry = null; pageOffset = 0; hasMore = false;
   $('#dictionary-title').textContent = dictionary.label;
   $('#dictionary-search').value = '';
-  $('#dictionary-summary').textContent = dictionary.entries.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(dictionary.sqliteBytes) + ' installés sur cet appareil.';
+  const installedInfo = await rpc('open', { dictionaryId }).catch(() => null);
+  if (!installedInfo) {
+    statusMessage($('#dictionary-message'), 'Ce dictionnaire ne peut pas être ouvert.', true);
+    showScreen('dictionary-screen');
+    return;
+  }
+  $('#dictionary-summary').textContent = installedInfo.entryCount.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(installedInfo.bytes) + ' installés sur cet appareil.';
   showScreen('dictionary-screen');
   await searchDictionaryPage(false);
 }
@@ -541,6 +547,53 @@ async function loadEntry(dictionaryId, entryId, preserveHistory = true) {
     statusMessage($('#entry-message'), '');
   } catch (error) { if (request === entryLoad) statusMessage($('#entry-message'), 'Ouverture impossible : ' + error.message, true); }
 }
+function addPersonalInputs(container) {
+  const panel = el('details', 'pocket-panel');
+  panel.append(el('summary', '', 'Sources et relations'));
+  const addGroup = (legend, fields) => {
+    const group = el('fieldset', 'personal-inputs');
+    group.dataset.attachment = legend;
+    group.append(el('legend', '', legend));
+    for (const [name, label, options] of fields) {
+      const field = el('label', '', label);
+      const input = el(options ? 'select' : 'input');
+      input.name = name;
+      for (const [value, text] of options ?? []) {
+        const option = el('option', '', text);
+        option.value = value;
+        input.append(option);
+      }
+      field.append(input);
+      group.append(field);
+    }
+    const button = el('button', 'pocket-secondary', 'Ajouter une autre ' + legend.toLocaleLowerCase('fr-FR'));
+    button.type = 'button';
+    button.addEventListener('click', () => { addGroup(legend, fields); button.remove(); });
+    group.append(button);
+    panel.append(group);
+  };
+  addGroup('Source', [
+    ['name', 'Nom de la source'],
+    ['fieldKey', 'Rubrique', [['', 'Fiche entière'], ...currentFields.map((field) => [field.field_key, field.label])]],
+    ['url', 'URL'],
+    ['reference', 'Référence bibliographique et page'],
+    ['excerpt', 'Extrait']
+  ]);
+  addGroup('Relation', [
+    ['targetDictionary', 'Dictionnaire cible', [['', 'Choisir un dictionnaire'], ...DICTIONARIES.map((item) => [item.id, item.label])]],
+    ['targetId', 'Identifiant de la fiche cible'],
+    ['type', 'Type de relation'],
+    ['note', 'Note']
+  ]);
+  container.append(panel);
+}
+
+function collectPersonalInputs(kind) {
+  return [...document.querySelectorAll('[data-attachment="' + kind + '"]')].map((group) =>
+    Object.fromEntries([...group.querySelectorAll('input,select')].map((input) => [input.name, input.value.trim()]))
+  ).filter((values) => Object.values(values).some(Boolean));
+}
+
 function renderEntry() {
   $('#entry-dictionary').textContent = currentDictionary?.label || '';
   const title = $('#entry-title');
@@ -591,16 +644,64 @@ function renderEntry() {
     group.append(list);
     container.append(group);
   }
+  const newEntry = currentEntry.id == null;
+  if (newEntry) addPersonalInputs(container);
   $('#edit-entry').hidden = editMode;
   $('#edit-actions').hidden = !editMode;
+  $('#trash-entry').hidden = newEntry;
+  for (const selector of ['#sources-details', '#pathology-notice', '.relation-panel']) {
+    document.querySelectorAll(selector).forEach((panel) => { panel.hidden = newEntry ||
+      (panel.id === 'pathology-notice' && !['pathologies', 'prenoms'].includes(currentDictionary.id)); });
+  }
 }
 $('#edit-entry').addEventListener('click', () => { editMode = true; renderEntry(); });
-$('#cancel-edit').addEventListener('click', async () => { editMode = false; const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id }); currentEntry=data.entry; currentFields=data.fields; renderEntry(); });
+$('#add-entry').addEventListener('click', async () => {
+  const dictionaryId = currentDictionary.id;
+  const button = $('#add-entry');
+  button.disabled = true;
+  try {
+    const fields = await rpc('newEntryFields', { dictionaryId });
+    if (currentDictionary?.id !== dictionaryId || $('#dictionary-screen').hidden) return;
+    pushRoute();
+    ++entryLoad;
+    currentEntry = { id: null, title: '' };
+    currentFields = fields;
+    currentOutgoing = [];
+    editMode = true;
+    showScreen('entry-screen');
+    renderEntry();
+    statusMessage($('#entry-message'), '');
+    document.querySelector('[data-edit-title]').focus();
+  } catch (error) {
+    statusMessage($('#dictionary-message'), error.message, true);
+  } finally { button.disabled = false; }
+});
+$('#cancel-edit').addEventListener('click', async () => {
+  if (currentEntry?.id == null) { back(); return; }
+  editMode = false;
+  const data = await rpc('entry', { dictionaryId: currentDictionary.id, entryId: currentEntry.id });
+  currentEntry = data.entry;
+  currentFields = data.fields;
+  renderEntry();
+});
 $('#save-edit').addEventListener('click', async () => {
   const button = $('#save-edit'); button.disabled = true;
   try {
     let changed = false;
     const titleInput = document.querySelector('[data-edit-title]');
+    if (currentEntry.id == null) {
+      const dictionaryId = currentDictionary.id;
+      const title = titleInput.value.trim();
+      if (!title) throw new Error('L’intitulé ne peut pas être vide.');
+      const values = Object.fromEntries([...document.querySelectorAll('.edit-field')]
+        .filter((input) => input.value !== '').map((input) => [input.dataset.fieldKey, input.value]));
+      await markDictionaryModified(dictionaryId);
+      const entry = await rpc('createEntry', { dictionaryId, title, values,
+        sources: collectPersonalInputs('Source'), relations: collectPersonalInputs('Relation') });
+      await loadEntry(dictionaryId, entry.id, false);
+      statusMessage($('#entry-message'), 'Fiche enregistrée dans ce dictionnaire.');
+      return;
+    }
     if (titleInput && titleInput.value !== String(currentEntry.title || '')) { await markDictionaryModified(currentDictionary.id); await rpc('editTitle', { dictionaryId: currentDictionary.id, entryId: currentEntry.id, title: titleInput.value }); changed = true; }
     for (const input of document.querySelectorAll('.edit-field')) {
       const field = currentFields.find((item) => String(item.field_key) === input.dataset.fieldKey);
@@ -832,6 +933,7 @@ async function installSelectedFile(file, dictionaryId) {
   const header = createSQLiteHeaderValidator();
   let opened = false;
   let validatedOutput = false;
+  let phase = 'Ouverture de l’espace de stockage';
   let lastUi = 0;
   const compareAndWrite = async (chunk) => {
     sqliteHash.update(chunk);
@@ -859,6 +961,7 @@ async function installSelectedFile(file, dictionaryId) {
     const openedInfo = await writer.open(fileName, { resume: resumeBytes > 0 });
     opened = true;
     if (Number(openedInfo.positionBytes) !== resumeBytes) throw new Error('La position OPFS de reprise ne correspond pas à la taille du fichier.');
+    phase = 'Écriture de la SQLite';
     if (compressed) {
       await pumpZstdFile(file, {
         onInputChunk(bytes) {
@@ -888,13 +991,13 @@ async function installSelectedFile(file, dictionaryId) {
     if (!header.valid) throw new Error(dictionary.label + ' · étape signature SQLite : en-tête SQLite invalide.');
     validatedOutput = true;
     await writer.close(); opened = false;
+    phase = 'Validation SQLite';
     const validation = await rpc('verifyInstall', { dictionaryId });
     if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
     await rpc('close');
+    phase = 'Enregistrement de l’installation';
     await saveInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
-    if (dictionaryId === 'pathologies') {
-      await rpc('releasePathologiesStagingCopy').catch(error => console.warn('Copie temporaire conservée', error));
-    }
+    await rpc('releaseStagingCopy', { dictionaryId }).catch(error => console.warn('Copie temporaire conservée', error));
     installed = await listVerifiedInstalled();
     renderDictionarySections(); await renderInstallList();
     statusMessage($('#install-message'), dictionary.label + ' est installé et vérifié.');
@@ -909,7 +1012,7 @@ async function installSelectedFile(file, dictionaryId) {
       onCleanupError: (cleanupError) => console.warn('Nettoyage du SQLite temporaire impossible', cleanupError)
     });
     $('#install-progress').hidden = true;
-    throw error;
+    throw new Error(dictionary.label + ' · ' + phase + ' · ' + error.message, { cause: error });
   }
 }
 $('#dictionary-file').addEventListener('change', async () => {
@@ -920,7 +1023,7 @@ $('#dictionary-file').addEventListener('change', async () => {
   const target = installTarget; installTarget = null;
   const buttons = document.querySelectorAll('.install-row button'); buttons.forEach((button) => { button.disabled = true; });
   try {
-    await rpc('releasePathologiesStagingCopy').catch(error => console.warn('Copie temporaire conservée', error));
+    await rpc('releaseStagingCopy').catch(error => console.warn('Copie temporaire conservée', error));
     await installSelectedFile(file, target);
   } catch (error) {
     statusMessage($('#install-message'), 'Installation interrompue ou refusée : ' + error.message, true);

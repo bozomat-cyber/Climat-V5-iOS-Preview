@@ -62,7 +62,10 @@ export function validateDictionaryDatabase(db, dictionary) {
     : db.selectObject('SELECT code FROM dictionaries WHERE code=? LIMIT 1', [code]);
   if (!dictionaryRow) throw new Error('La SQLite ne correspond pas au dictionnaire ' + dictionary.id + '.');
   const entryCount = Number(db.selectValue('SELECT COUNT(*) FROM entries WHERE dictionary_code=?', [code]) || 0);
-  if (entryCount !== dictionary.entries) throw new Error('Effectif d’entrées inattendu : ' + entryCount + ' / ' + dictionary.entries);
+  const personalCount = tables.has('climat_personal_entries') ? Number(db.selectValue(
+    'SELECT COUNT(*) FROM climat_personal_entries p JOIN entries e ON e.id=p.entry_id WHERE e.dictionary_code=?', [code]
+  ) || 0) : 0;
+  if (entryCount !== dictionary.entries + personalCount) throw new Error('Effectif d’entrées inattendu : ' + entryCount + ' / ' + (dictionary.entries + personalCount));
   return { dictionaryId: dictionary.id, code, kind, entryCount, tables: [...tables] };
 }
 
@@ -140,6 +143,11 @@ export function getDictionaryEntry(db, dictionary, entryId) {
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const entry = db.selectObject('SELECT * FROM entries WHERE id=? AND dictionary_code=? LIMIT 1', [entryId, code]);
   if (!entry) return null;
+  return { entry: { ...entry, id: id(entry.id), dictionary_code: dictionary.id }, fields: getEntryFields(db, dictionary, entryId) };
+}
+
+export function getEntryFields(db, dictionary, entryId = null) {
+  const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const kind = dictionary.id === 'anatomie' ? 'anatomie' : dictionary.id === 'pathologies' ? 'pathologies' : 'common';
   let fields;
   if (kind === 'pathologies') {
@@ -156,7 +164,7 @@ export function getDictionaryEntry(db, dictionary, entryId) {
   if (dictionary.id === 'emotions') {
     fields = fields.map(field => field.field_key === 'definition' ? { ...field, label: 'Décodage' } : field);
   }
-  return { entry: { ...entry, id: id(entry.id), dictionary_code: dictionary.id }, fields };
+  return fields;
 }
 
 
@@ -186,6 +194,117 @@ function recordUserEdit(db, dictionary, entryId, fieldKey, oldValue, newValue) {
   );
 }
 
+const normalizeTitle = (title) => title.normalize('NFD').replace(/\p{Mark}/gu, '').toLocaleLowerCase('fr-FR');
+
+function personalTitleKey(db, code, entryId, title, uuid) {
+  const normalized = normalizeTitle(title);
+  if (!db.selectValue('SELECT 1 FROM entries WHERE dictionary_code=? AND normalized_title=? AND id<>?', [code, normalized, entryId])) {
+    return normalized;
+  }
+  return normalized + ' ' + uuid;
+}
+
+function insertField(db, dictionary, entryId, field, content) {
+  if (dictionary.id === 'pathologies') {
+    runPrepared(db, "INSERT INTO field_values(entry_id,field_id,content_json,source_refs_json) VALUES(?,?,?,'[]')",
+      [entryId, field, JSON.stringify(content)]);
+  } else if (dictionary.id === 'anatomie') {
+    runPrepared(db, "INSERT INTO field_values(entry_id,field_key,content,payload_json) VALUES(?,?,?,'{}')",
+      [entryId, field, content]);
+  } else {
+    runPrepared(db, 'INSERT INTO field_values(entry_id,field_key,content) VALUES(?,?,?)', [entryId, field, content]);
+  }
+}
+
+function insertPersonalSources(db, dictionary, entryId, sources) {
+  if (!sources.length) return;
+  db.exec(`CREATE TABLE IF NOT EXISTS climat_personal_sources (
+    uuid TEXT PRIMARY KEY NOT NULL,
+    entry_id INTEGER NOT NULL REFERENCES entries(id),
+    field_key TEXT,
+    name TEXT NOT NULL,
+    url TEXT,
+    bibliographic_reference TEXT,
+    excerpt TEXT
+  );
+  CREATE INDEX IF NOT EXISTS climat_personal_sources_entry ON climat_personal_sources(entry_id)`);
+  for (const source of sources) {
+    const uuid = crypto.randomUUID();
+    runPrepared(db, 'INSERT INTO climat_personal_sources VALUES(?,?,?,?,?,?,?)',
+      [uuid, entryId, source.fieldKey || null, source.name, source.url || null, source.reference || null, source.excerpt || null]);
+    recordUserEdit(db, dictionary, entryId, '__source__', null, { uuid, ...source });
+  }
+}
+
+function insertPersonalRelations(db, dictionary, entryId, relations) {
+  if (!relations.length) return;
+  db.exec(`CREATE TABLE IF NOT EXISTS climat_personal_relations (
+    entry_id INTEGER NOT NULL REFERENCES entries(id),
+    target_dictionary TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    relation_type TEXT NOT NULL,
+    note TEXT,
+    PRIMARY KEY(entry_id,target_dictionary,target_id,relation_type)
+  );
+  CREATE INDEX IF NOT EXISTS climat_personal_relations_target ON climat_personal_relations(target_dictionary,target_id)`);
+  for (const relation of relations) {
+    runPrepared(db, 'INSERT INTO climat_personal_relations VALUES(?,?,?,?,?)',
+      [entryId, relation.targetDictionary, relation.targetId, relation.type, relation.note || null]);
+    recordUserEdit(db, dictionary, entryId, '__relation__', null, relation);
+  }
+}
+
+export function createPersonalEntry(db, dictionary, title, values = {}, sources = [], relations = []) {
+  const next = String(title ?? '').trim();
+  if (!next) throw new Error('L’intitulé ne peut pas être vide.');
+  const definitions = getEntryFields(db, dictionary);
+  const knownFields = new Set(definitions.map((field) => String(field.field_key)));
+  const fields = Object.entries(values);
+  if (fields.some(([key, value]) => !knownFields.has(key) || typeof value !== 'string')) {
+    throw new Error('Une rubrique est incompatible avec ce dictionnaire.');
+  }
+  for (const source of sources) {
+    if (!source.name || (source.fieldKey && !knownFields.has(source.fieldKey))) throw new Error('Source ou rubrique de source incomplète.');
+    if (source.url && !/^https?:\/\//i.test(source.url)) throw new Error('L’URL de la source doit commencer par https:// ou http://.');
+  }
+  const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
+  const uuid = crypto.randomUUID();
+  let entryId;
+  db.transaction(() => {
+    do {
+      const entropy = crypto.getRandomValues(new Uint32Array(2));
+      // Reserve the upper half of the 53-bit safe integer range on both platforms.
+      entryId = 2 ** 52 + (entropy[0] & 0xFFFFF) * 2 ** 32 + entropy[1];
+    } while (db.selectValue('SELECT 1 FROM entries WHERE id=?', [entryId]));
+    db.exec(`CREATE TABLE IF NOT EXISTS climat_personal_entries (
+      entry_id INTEGER PRIMARY KEY REFERENCES entries(id),
+      uuid TEXT UNIQUE NOT NULL
+    )`);
+    if (dictionary.id === 'pathologies') {
+      runPrepared(db, "INSERT INTO entries(id,dictionary_code,title,status) VALUES(?,?,?,'personnel')",
+        [entryId, code, next]);
+    } else {
+      const key = personalTitleKey(db, code, entryId, next, uuid);
+      if (dictionary.id === 'anatomie') {
+        runPrepared(db, "INSERT INTO entries(id,dictionary_code,title,normalized_title,payload_json) VALUES(?,?,?,?,'{}')",
+          [entryId, code, next, key]);
+      } else {
+        runPrepared(db, 'INSERT INTO entries(id,dictionary_code,title,normalized_title) VALUES(?,?,?,?)',
+          [entryId, code, next, key]);
+      }
+    }
+    runPrepared(db, 'INSERT INTO climat_personal_entries(entry_id,uuid) VALUES(?,?)', [entryId, uuid]);
+    recordUserEdit(db, dictionary, entryId, '__create__', null, { uuid, title: next });
+    for (const [field, content] of fields) {
+      insertField(db, dictionary, entryId, field, content);
+      recordUserEdit(db, dictionary, entryId, field, undefined, content);
+    }
+    insertPersonalSources(db, dictionary, entryId, sources);
+    insertPersonalRelations(db, dictionary, entryId, relations);
+  });
+  return { id: id(entryId), uuid, title: next };
+}
+
 export function editEntryTitle(db, dictionary, entryId, title) {
   const next = String(title ?? '').trim();
   if (!next) throw new Error('L’intitulé ne peut pas être vide.');
@@ -194,8 +313,11 @@ export function editEntryTitle(db, dictionary, entryId, title) {
   if (!current) throw new Error('Fiche introuvable dans le dictionnaire concerné.');
   db.transaction(() => {
     if (tableColumns(db, 'entries').has('normalized_title')) {
+      const personal = inspectTables(db).has('climat_personal_entries') &&
+        db.selectValue('SELECT uuid FROM climat_personal_entries WHERE entry_id=?', [entryId]);
+      const key = personal ? personalTitleKey(db, code, entryId, next, personal) : normalizeTitle(next);
       runPrepared(db, 'UPDATE entries SET title=?,normalized_title=? WHERE id=? AND dictionary_code=?',
-        [next, next.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLocaleLowerCase('fr-FR'), entryId, code]);
+        [next, key, entryId, code]);
     } else {
       runPrepared(db, 'UPDATE entries SET title=? WHERE id=? AND dictionary_code=?', [next, entryId, code]);
     }
@@ -218,7 +340,7 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
     const encoded = JSON.stringify(raw);
     db.transaction(() => {
       if (exists) runPrepared(db, 'UPDATE field_values SET content_json=? WHERE entry_id=? AND field_id=?', [encoded, entryId, field]);
-      else runPrepared(db, 'INSERT INTO field_values(entry_id,field_id,content_json) VALUES(?,?,?)', [entryId, field, encoded]);
+      else insertField(db, dictionary, entryId, field, raw);
       recordUserEdit(db, dictionary, entryId, field, oldValue, raw);
     });
     return { saved: true, entryId: id(entryId), fieldKey: field, value: raw };
@@ -232,13 +354,21 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
   const oldValue = exists ? current.content : undefined;
   db.transaction(() => {
     if (exists) runPrepared(db, 'UPDATE field_values SET content=? WHERE entry_id=? AND field_key=?', [raw, entryId, field]);
-    else runPrepared(db, 'INSERT INTO field_values(entry_id,field_key,content) VALUES(?,?,?)', [entryId, field, raw]);
+    else insertField(db, dictionary, entryId, field, raw);
     recordUserEdit(db, dictionary, entryId, field, oldValue, raw);
   });
   return { saved: true, entryId: id(entryId), fieldKey: field, value: raw };
 }
 
 export function getDictionarySources(db, dictionary, entryId) {
+  const rows = getDocumentarySources(db, dictionary, entryId);
+  if (inspectTables(db).has('climat_personal_sources')) {
+    rows.push(...db.selectObjects("SELECT uuid AS source_id,field_key,name,'Source personnelle' AS source_kind,url,bibliographic_reference,excerpt FROM climat_personal_sources WHERE entry_id=? ORDER BY name,uuid", [entryId]));
+  }
+  return rows;
+}
+
+function getDocumentarySources(db, dictionary, entryId) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT fs.entry_id,fs.field_id AS field_key,fs.ordinal,fs.source_ref_json,fs.source_id,sc.source_json FROM field_sources fs LEFT JOIN source_catalog sc ON sc.source_id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_id,fs.ordinal', [entryId]);
   }
@@ -276,7 +406,24 @@ function pathologyRelation(row) {
   };
 }
 
+function personalRelation(row, sourceDictionary) {
+  return {
+    sourceDictionary, sourceId: id(row.entry_id),
+    targetDictionary: row.target_dictionary, targetId: row.target_id,
+    relation_type: row.relation_type, note: row.note
+  };
+}
+
 export function getOutgoingRelations(db, dictionary, entryId) {
+  const rows = getDocumentaryOutgoing(db, dictionary, entryId);
+  if (inspectTables(db).has('climat_personal_relations')) {
+    rows.push(...db.selectObjects('SELECT * FROM climat_personal_relations WHERE entry_id=? ORDER BY target_dictionary,target_id,relation_type', [entryId])
+      .map(row => personalRelation(row, dictionary.id)));
+  }
+  return rows;
+}
+
+function getDocumentaryOutgoing(db, dictionary, entryId) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT * FROM relations WHERE source_dictionary=? AND source_entry_id=? AND target_entry_id IS NOT NULL ORDER BY target_dictionary,target_entry_id,relation_type', [dictionary.id, entryId])
       .map(pathologyRelation);
@@ -302,6 +449,15 @@ export function getOutgoingRelations(db, dictionary, entryId) {
 }
 
 export function findIncomingFromDictionary(db, sourceDictionary, targetDictionary, targetId) {
+  const rows = findDocumentaryIncoming(db, sourceDictionary, targetDictionary, targetId);
+  if (inspectTables(db).has('climat_personal_relations')) {
+    rows.push(...db.selectObjects('SELECT * FROM climat_personal_relations WHERE target_dictionary=? AND target_id=? ORDER BY entry_id,relation_type', [targetDictionary.id, id(targetId)])
+      .map(row => personalRelation(row, sourceDictionary.id)));
+  }
+  return rows;
+}
+
+function findDocumentaryIncoming(db, sourceDictionary, targetDictionary, targetId) {
   const sourceCode = DICTIONARY_CODE[sourceDictionary.id] || sourceDictionary.id;
   const targetCode = DICTIONARY_CODE[targetDictionary.id] || targetDictionary.id;
   if (sourceDictionary.id === 'pathologies') {

@@ -7,7 +7,7 @@ import { inspectWasmResponse } from '../wasm-response.js';
 import { DICTIONARIES, installedDistribution } from './catalog.js';
 import { markInstallStoredInPool, readInstallRecord } from './install-records.js';
 import {
-  editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry,
+  createPersonalEntry, editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry, getEntryFields,
   getDictionarySources, getOutgoingRelations, isEntryTrashed, listTrashedEntries, searchDictionary, setEntryTrashState, validateDictionaryDatabase
 } from './sqlite-adapters.js';
 
@@ -160,8 +160,7 @@ async function openDictionary(dictionaryId) {
   }
 }
 
-async function releasePathologiesStagingCopy() {
-  const dictionaryId = 'pathologies';
+async function releaseStagingCopy(dictionaryId = 'pathologies') {
   const dictionary = dictionaryFor(dictionaryId);
   const fileName = fileNameFor(dictionaryId);
   const record = await readInstallRecord(dictionaryId);
@@ -219,8 +218,9 @@ async function listInstalled({ verifiedOnly = false } = {}) {
     }
     installed.set(dictionaryId, { id: dictionaryId, bytes: file.size, lastModified: file.lastModified, fileName: name });
   }
-  if (!installed.has('pathologies')) {
-    const record = await readInstallRecord('pathologies');
+  for (const dictionary of DICTIONARIES) {
+    if (installed.has(dictionary.id)) continue;
+    const record = await readInstallRecord(dictionary.id);
     if (record?.storage === 'pool') {
       await ensureSQLite();
       const pool = await existingDictionaryPool(root, record.id);
@@ -349,7 +349,7 @@ async function exportSnapshot(dictionaryId, onProgress) {
 
 async function execute(type, payload = {}, onProgress) {
   if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
-  if (type === 'releasePathologiesStagingCopy') return releasePathologiesStagingCopy();
+  if (type === 'releaseStagingCopy') return releaseStagingCopy(payload.dictionaryId);
   if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
   if (type === 'status') {
     const installed = await listInstalled();
@@ -394,6 +394,19 @@ async function execute(type, payload = {}, onProgress) {
   if (type === 'close') { await closeActive(); return { closed: true }; }
   if (type === 'search') return searchOne(payload.dictionaryId, payload.term || '', payload.limit, payload.offset);
   if (type === 'searchAll') return searchAll(payload.term || '', payload.limit);
+  if (type === 'newEntryFields' || type === 'createEntry') {
+    for (const relation of payload.relations ?? []) {
+      if (!/^[1-9]\d{0,15}$/.test(relation.targetId) || !relation.type) throw new Error('Identifiant ou type de relation invalide.');
+      if (!await readInstallRecord(relation.targetDictionary)) throw new Error('Installez le dictionnaire cible avant de créer la relation.');
+      const target = await openDictionary(relation.targetDictionary);
+      if (!getDictionaryEntry(target.db, target.dictionary, relation.targetId)) throw new Error('La fiche cible est introuvable.');
+    }
+    const { db, dictionary } = await openDictionary(payload.dictionaryId);
+    if (type === 'newEntryFields') return getEntryFields(db, dictionary);
+    const entry = createPersonalEntry(db, dictionary, payload.title, payload.values, payload.sources, payload.relations);
+    activeValidation.entryCount++;
+    return entry;
+  }
   if (type === 'trashList' || type === 'trashEntry' || type === 'restoreEntry' || type === 'entryTrashed') {
     const { db, dictionary } = await openDictionary(payload.dictionaryId);
     if (type === 'trashList') return listTrashedEntries(db, dictionary);

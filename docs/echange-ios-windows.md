@@ -20,6 +20,12 @@ Depuis Gestion des dictionnaires, l’action d’export prépare la sauvegarde. 
 
 Chaque base utilise au besoin `climat_entry_trash(entry_id, state, changed_at)`. Le marqueur `trashed` masque la fiche dans la recherche et la consultation, tout en conservant ses données et les références dans les tables historiques. Le marqueur `restored` rend à nouveau la fiche disponible. Les changements figurent aussi dans le journal d’édition sous la clé `__trash__`. La purge définitive reste à intégrer.
 
+## Fiches personnelles
+
+`climat_personal_entries` associe la clé locale et l’UUID documentaire d’une fiche créée. Les clés personnelles sont attribuées dans la moitié haute des entiers exacts JavaScript (2^52 à 2^53 − 1). Elles sont vérifiées dans la base avant insertion. Un homonyme peut utiliser une clé normalisée suffixée par l’UUID pour respecter les contraintes d’unicité historiques. Le titre reste intact.
+
+Les rubriques utilisent les tables documentaires du dictionnaire. Les sources personnelles sont stockées dans `climat_personal_sources` et leurs relations dans `climat_personal_relations`. Cette dernière table qualifie la cible par le dictionnaire, son identifiant et le type de relation. Les deux tables restent dans la SQLite concernée.
+
 ## Conventions de fusion proposées
 
 Les identifiants historiques restent qualifiés par le dictionnaire. Un UUID aléatoire sous-tend l’identité d’une nouvelle fiche personnelle et doit voyager avec le contenu. Un identifiant SQLite local reste nécessaire avec un schéma entier. L’import doit remapper les collisions de clés techniques et leurs associations, en conservant l’UUID documentaire. Les titres servent à l’affichage et à la recherche. Les Georges 4956 et 19937 restent deux entrées.
