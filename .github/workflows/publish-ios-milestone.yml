@@ -1,0 +1,27 @@
+name: Publish the annotated iOS milestone
+on:
+  push:
+    branches: [jalon-ios-20261130]
+    paths: ['.github/workflows/publish-ios-milestone.yml']
+permissions:
+  contents: write
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish and check milestone
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=climat-v5-ios-jalon-20261130
+          source=3c00c62b2ab69d94747ca2c2442402939986378a
+          manifest=492f187b00f846eac60e681b0d46f5458d6d1168
+          test "$(jq -r .sourceCommit docs/jalon-ios-20261130.json)" = "$source"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$tag" "$source" -m "CliMat V5 iOS, jalon du 30 novembre 2026" -m "Manifeste: $manifest:docs/jalon-ios-20261130.json"
+          git push origin "refs/tags/$tag"
+          git ls-remote --exit-code origin "refs/tags/$tag^{}" | cut -f1 | grep -Fx "$source"
