@@ -19,9 +19,9 @@ Le ZIP pèse 59 682 139 octets. Son empreinte SHA-256 est `1ae62aef5a768d6274fbd
 - Chromium en profil temporaire, avec arrêt à Prénoms après sept installations en raison du quota OPFS du profil. Le test en profil persistant a réussi sur ce même parcours.
 - WebKit Linux en profil persistant, avec l’installation de Résolutions confirmée. L’export hors ligne de la version testée a dépassé le délai de 60 secondes. Le dernier diagnostic situe le blocage à l’ouverture du dictionnaire après le passage hors ligne.
 - Tests locaux de règles de comparaison, aperçu SQLite synthétique, corbeille, validation ZIP, précache et export vérifié avec SQLite natif. La campagne documentaire a exécuté aussi les trois tests historiques de renvois sur les fichiers réels.
-- Comparaison de deux lectures du corpus Prénoms en SQLite natif. 49 163 fiches identiques et environ 75 secondes avant mise en cache des relations archivées. Ce chiffre est une mesure sur le serveur de test.
+- Comparaison de deux lectures du corpus Prénoms en SQLite natif. 49 163 fiches identiques, en environ 75 secondes avant et 64 secondes après mise en cache des relations archivées. Ces mesures proviennent du serveur de test.
 
-[Première exécution sur le corpus réel](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46505914626) · [Exécution incluant export groupé et aperçu](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46506599462) · [Exécution incluant la restauration](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46507210274) · [Renvois et mesure de Prénoms](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46507451569)
+[Première exécution sur le corpus réel](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46505914626) · [Exécution incluant export groupé et aperçu](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46506599462) · [Exécution incluant la restauration](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46507210274) · [Renvois et mesure de Prénoms](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46507986059)
 
 ## Validation sur iPhone à effectuer sur une candidate
 
