@@ -42,7 +42,7 @@ function inspectTables(db) {
   return new Set(db.selectValues("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"));
 }
 
-export function validateDictionaryDatabase(db, dictionary) {
+export function validateDictionaryDatabase(db, dictionary, { allowDifferentCount = false } = {}) {
   const tables = inspectTables(db);
   const kind = dictionary.id === 'anatomie' ? 'anatomie' : dictionary.id === 'pathologies' ? 'pathologies' : COMMON.has(dictionary.id) ? 'common' : '';
   if (!kind) throw new Error('Identifiant dictionnaire inconnu : ' + dictionary.id);
@@ -65,7 +65,7 @@ export function validateDictionaryDatabase(db, dictionary) {
   const personalCount = tables.has('climat_personal_entries') ? Number(db.selectValue(
     'SELECT COUNT(*) FROM climat_personal_entries p JOIN entries e ON e.id=p.entry_id WHERE e.dictionary_code=?', [code]
   ) || 0) : 0;
-  if (entryCount !== dictionary.entries + personalCount) throw new Error('Effectif d’entrées inattendu : ' + entryCount + ' / ' + (dictionary.entries + personalCount));
+  if (!allowDifferentCount && entryCount !== dictionary.entries + personalCount) throw new Error('Effectif d’entrées inattendu : ' + entryCount + ' / ' + (dictionary.entries + personalCount));
   return { dictionaryId: dictionary.id, code, kind, entryCount, tables: [...tables] };
 }
 

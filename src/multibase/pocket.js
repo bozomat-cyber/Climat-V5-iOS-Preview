@@ -836,13 +836,22 @@ function renderInstallRow(dictionary, record) {
     const exportButton = el('button', 'pocket-secondary', 'Exporter ce dictionnaire');
     exportButton.type = 'button';
     exportButton.addEventListener('click', () => void prepareExport(dictionary.id));
-    actions.append(exportButton);
+    const compareButton = el('button', 'pocket-secondary', 'Comparer une SQLite');
+    compareButton.type = 'button';
+    compareButton.addEventListener('click', () => {
+      if (comparisonBusy || installationBusy || exportBusy) return;
+      comparisonTarget = dictionary.id;
+      const input = $('#comparison-file');
+      input.value = '';
+      input.click();
+    });
+    actions.append(exportButton, compareButton);
   }
   if (record || partialInstallations.has(dictionary.id)) {
     const remove = el('button', 'pocket-secondary delete-dictionary', 'Désinstaller ce dictionnaire');
     remove.type = 'button';
     remove.addEventListener('click', async () => {
-      if (editMode || installationBusy || exportBusy || document.querySelector('.install-row button:disabled')) return;
+      if (editMode || installationBusy || exportBusy || comparisonBusy || document.querySelector('.install-row button:disabled')) return;
       if (!confirm('Supprimer les données locales de « ' + dictionary.label + ' » ? Les modifications personnelles de ce dictionnaire seront perdues. Les autres dictionnaires et les originaux GitHub seront conservés.')) return;
       const buttons = [...document.querySelectorAll('.install-row button')];
       buttons.forEach(b => b.disabled = true);
@@ -1017,7 +1026,7 @@ async function installSelectedFile(file, dictionaryId) {
 }
 $('#dictionary-file').addEventListener('change', async () => {
   const file = $('#dictionary-file').files?.[0];
-  if (!file || !installTarget || installationBusy || exportBusy) return;
+  if (!file || !installTarget || installationBusy || exportBusy || comparisonBusy) return;
   installationBusy = true;
   $('#install-all').disabled = true;
   const target = installTarget; installTarget = null;
@@ -1117,9 +1126,58 @@ $('#install-all').addEventListener('click', () => {
 });
 $('#official-package').addEventListener('change', () => {
   const file = $('#official-package').files?.[0];
-  if (file && !installationBusy && !exportBusy) void installOfficialGroup(file);
+  if (file && !installationBusy && !exportBusy && !comparisonBusy) void installOfficialGroup(file);
 });
 $('#cancel-install-all').addEventListener('click', () => { stopGroupInstallation = true; });
+
+let comparisonTarget;
+let comparisonBusy = false;
+const comparisonLabels = {
+  identical: 'Fiches identiques', newEntry: 'Nouvelles fiches', enriched: 'Fiches enrichies',
+  different: 'Contenus différents à vérifier', localOnly: 'Fiches présentes sur cet appareil',
+  incomingDeletion: 'Suppressions signalées par le fichier', localDeletion: 'Suppressions locales',
+  identityConflict: 'Conflits d’identifiant'
+};
+
+$('#comparison-file').addEventListener('change', async () => {
+  const file = $('#comparison-file').files?.[0];
+  const dictionaryId = comparisonTarget;
+  comparisonTarget = null;
+  if (!file || !dictionaryId || comparisonBusy || installationBusy || exportBusy) return;
+  comparisonBusy = true;
+  const message = $('#comparison-message');
+  const panel = $('#comparison-result');
+  panel.replaceChildren();
+  panel.hidden = true;
+  try {
+    const report = await rpc('compareSQLite', { dictionaryId, file }, ({ label, done, total }) => {
+      statusMessage(message, total ? label + ' · ' + Math.floor(100 * done / total) + ' %' : label);
+    });
+    const close = el('button', 'pocket-secondary', 'Fermer la comparaison');
+    close.type = 'button';
+    close.addEventListener('click', () => { panel.hidden = true; panel.replaceChildren(); statusMessage(message, ''); });
+    panel.append(el('h2', '', 'Comparaison · ' + labelFor(dictionaryId)),
+      el('p', 'pocket-muted', 'Aperçu en lecture seule. La référence commune n’est pas établie. Une fiche peut figurer dans plusieurs catégories.'), close);
+    for (const [category, label] of Object.entries(comparisonLabels)) {
+      const count = report.counts[category] || 0;
+      const summary = label + ' · ' + count.toLocaleString('fr-FR');
+      if (!count || category === 'identical') { panel.append(el('p', '', summary)); continue; }
+      const details = el('details', 'pocket-panel');
+      const list = el('ul');
+      for (const entry of report.details[category]) {
+        const description = entry.components.length ? ' · ' + entry.components.join(', ') : '';
+        list.append(el('li', '', entry.title + ' (' + entry.id + ')' + description));
+      }
+      details.append(el('summary', '', summary), list);
+      if (count > report.detailLimit) details.append(el('p', 'pocket-muted', report.detailLimit + ' premières fiches affichées.'));
+      panel.append(details);
+    }
+    panel.hidden = false;
+    statusMessage(message, 'Comparaison terminée.');
+  } catch (error) {
+    statusMessage(message, 'Comparaison interrompue · ' + error.message, true);
+  } finally { comparisonBusy = false; }
+});
 
 let currentExport;
 let exportBusy = false;
@@ -1133,7 +1191,7 @@ async function closeExport() {
 }
 
 async function prepareExport(dictionaryId = null) {
-  if (exportBusy || installationBusy) return;
+  if (exportBusy || installationBusy || comparisonBusy) return;
   const message = $('#export-message');
   const result = $('#export-result');
   const temporary = new Set();
@@ -1166,7 +1224,7 @@ async function prepareExport(dictionaryId = null) {
       const prefix = (index + 1) + ' / ' + records.length + ' · ' + labelFor(record.id);
       statusMessage(message, prefix + ' · Préparation');
       snapshot = await rpc('exportSnapshot', { dictionaryId: record.id }, ({ label, done, total }) => {
-        statusMessage(message, prefix + ' · ' + label + ' ' + (total ? Math.floor(100 * done / total) : 0) + ' %');
+        statusMessage(message, prefix + ' · ' + label + (total ? ' ' + Math.floor(100 * done / total) + ' %' : ''));
       });
       temporary.add(snapshot.fileName);
       if (zip) {

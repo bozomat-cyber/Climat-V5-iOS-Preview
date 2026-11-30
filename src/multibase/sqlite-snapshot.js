@@ -5,7 +5,7 @@ export function verifySnapshot(db) {
   if (result.length !== 1 || result[0] !== 'ok') throw new Error('Contrôle d’intégrité de la sauvegarde SQLite en échec.');
 }
 
-export function backupDatabase(sqlite3, source, destination, onProgress = () => {}) {
+export function backupDatabase(sqlite3, source, destination, onProgress = () => {}, { inMemory = false } = {}) {
   const { capi } = sqlite3;
   const backup = capi.sqlite3_backup_init(destination.pointer, 'main', source.pointer, 'main');
   if (!backup) throw new Error('Impossible de créer la sauvegarde SQLite.');
@@ -24,7 +24,7 @@ export function backupDatabase(sqlite3, source, destination, onProgress = () => 
     finish = capi.sqlite3_backup_finish(backup);
   }
   if (finish !== capi.SQLITE_OK) throw new Error('Sauvegarde SQLite incomplète (code ' + finish + ').');
-  if (destination.selectValue('PRAGMA journal_mode=DELETE') !== 'delete') {
+  if (!inMemory && destination.selectValue('PRAGMA journal_mode=DELETE') !== 'delete') {
     throw new Error('Impossible de produire une SQLite autonome.');
   }
   verifySnapshot(destination);

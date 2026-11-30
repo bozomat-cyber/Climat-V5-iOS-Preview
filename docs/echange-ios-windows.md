@@ -1,6 +1,6 @@
 # Échange documentaire CliMat V5 iOS et Windows
 
-Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. L’import de sauvegarde, la restauration et la fusion restent à intégrer.
+Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. La gestion permet aussi de prévisualiser une SQLite individuelle. L’import de sauvegarde, la restauration intégrale et la fusion restent à intégrer.
 
 ## Distribution officielle
 
@@ -25,6 +25,10 @@ Chaque base utilise au besoin `climat_entry_trash(entry_id, state, changed_at)`.
 `climat_personal_entries` associe la clé locale et l’UUID documentaire d’une fiche créée. Les clés personnelles sont attribuées dans la moitié haute des entiers exacts JavaScript (2^52 à 2^53 − 1). Elles sont vérifiées dans la base avant insertion. Un homonyme peut utiliser une clé normalisée suffixée par l’UUID pour respecter les contraintes d’unicité historiques. Le titre reste intact.
 
 Les rubriques utilisent les tables documentaires du dictionnaire. Les sources personnelles sont stockées dans `climat_personal_sources` et leurs relations dans `climat_personal_relations`. Cette dernière table qualifie la cible par le dictionnaire, son identifiant et le type de relation. Les deux tables restent dans la SQLite concernée.
+
+## Aperçu de comparaison
+
+La commande **Comparer une SQLite** dans la ligne du dictionnaire valide le fichier dans une copie temporaire. Elle affiche des compteurs fondés sur les identifiants historiques et les UUID personnels, ainsi que les rubriques, sources et relations qui diffèrent. Les détails montrent les 50 premières fiches de chaque catégorie. Une fiche peut compter dans plusieurs catégories. L’aperçu actuel compare deux fichiers et signale les divergences pour examen.
 
 ## Conventions de fusion proposées
 

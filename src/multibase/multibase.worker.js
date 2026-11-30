@@ -2,7 +2,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
-import { backupDatabase, streamDatabaseFile } from './sqlite-snapshot.js';
+import { previewDictionaryDiff } from './dictionary-diff.js';
+import { backupDatabase, streamDatabaseFile, verifySnapshot } from './sqlite-snapshot.js';
 import { inspectWasmResponse } from '../wasm-response.js';
 import { DICTIONARIES, installedDistribution } from './catalog.js';
 import { markInstallStoredInPool, readInstallRecord } from './install-records.js';
@@ -313,25 +314,39 @@ async function deleteDictionary(dictionaryId) {
   return {deleted: true, beforeBytes, afterBytes, removedBytes: beforeBytes - afterBytes};
 }
 async function exportSnapshot(dictionaryId, onProgress) {
+  onProgress('Ouverture du dictionnaire', 0, 0);
   const record = await readInstallRecord(dictionaryId);
   if (!record) throw new Error('Dictionnaire non installé.');
   const { db } = await openDictionary(dictionaryId);
   const root = await rootDirectory();
   const key = 'climat-export-' + crypto.randomUUID();
   const fileName = key + '.sqlite';
-  const pool = await sqlite3.installOpfsSAHPoolVfs({name: key, directory: '.' + key, initialCapacity: 3});
-  let snapshot, target;
+  const pageBytes = db.selectValue('PRAGMA page_size') * db.selectValue('PRAGMA page_count');
+  const inMemory = pageBytes <= 16 * 1024 * 1024;
+  let pool, snapshot, target;
   let completed = false;
   try {
-    snapshot = new pool.OpfsSAHPoolDb('/snapshot.sqlite', 'c');
-    backupDatabase(sqlite3, db, snapshot, (done, total) => onProgress('Copie SQLite', done, total));
+    onProgress('Préparation de la copie de travail', 0, 0);
+    if (inMemory) snapshot = new sqlite3.oo1.DB(':memory:');
+    else {
+      pool = await sqlite3.installOpfsSAHPoolVfs({name: key, directory: '.' + key, initialCapacity: 3});
+      snapshot = new pool.OpfsSAHPoolDb('/snapshot.sqlite', 'c');
+    }
+    backupDatabase(sqlite3, db, snapshot, (done, total) => onProgress('Copie SQLite', done, total), { inMemory });
+    onProgress('Ouverture du fichier de sauvegarde', 0, 0);
     target = await (await root.getFileHandle(fileName, {create: true})).createSyncAccessHandle();
     const digest = sha256.create();
-    const bytes = streamDatabaseFile(sqlite3, snapshot, (chunk, offset, total) => {
+    const write = (chunk, offset, total) => {
       if (target.write(chunk, {at: offset}) !== chunk.byteLength) throw new Error('Écriture de sauvegarde incomplète.');
       digest.update(chunk);
       onProgress('Préparation du fichier', offset + chunk.byteLength, total);
-    });
+    };
+    let bytes;
+    if (inMemory) {
+      const contents = sqlite3.capi.sqlite3_js_db_export(snapshot.pointer);
+      write(contents, 0, contents.byteLength);
+      bytes = contents.byteLength;
+    } else bytes = streamDatabaseFile(sqlite3, snapshot, write);
     target.flush();
     if (target.getSize() !== bytes) throw new Error('Taille de la sauvegarde incorrecte.');
     completed = true;
@@ -340,14 +355,50 @@ async function exportSnapshot(dictionaryId, onProgress) {
     try {
       target?.close();
       snapshot?.close();
-      await pool.removeVfs();
+      await pool?.removeVfs();
     } finally {
       if (!completed) await root.removeEntry(fileName).catch(() => {});
     }
   }
 }
 
+async function compareSQLite(dictionaryId, file, onProgress) {
+  const maxBytes = 1024 ** 3;
+  if (!(file instanceof Blob) || file.size < 100 || file.size > maxBytes) {
+    throw new Error('Choisissez une SQLite de taille comprise entre 100 octets et 1 Gio.');
+  }
+  const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
+  if (header !== 'SQLite format 3\u0000') throw new Error('Signature SQLite invalide.');
+  const installed = await readInstallRecord(dictionaryId);
+  if (!installed) throw new Error('Installez le dictionnaire avant de comparer.');
+  const { db: local, dictionary } = await openDictionary(dictionaryId);
+  const key = 'climat-compare-' + crypto.randomUUID();
+  const pool = await sqlite3.installOpfsSAHPoolVfs({name: key, directory: '.' + key, initialCapacity: 2});
+  const path = '/comparison.sqlite';
+  let incoming;
+  try {
+    let offset = 0;
+    await pool.importDb(path, async () => {
+      if (offset >= file.size) return undefined;
+      const bytes = new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer());
+      offset += bytes.length;
+      onProgress('Lecture du fichier', offset, file.size);
+      return bytes;
+    });
+    if (offset !== file.size) throw new Error('Lecture SQLite interrompue.');
+    incoming = new pool.OpfsSAHPoolDb(path, 'r');
+    incoming.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
+    onProgress('Contrôle SQLite', 0, 0);
+    verifySnapshot(incoming);
+    return previewDictionaryDiff(local, incoming, dictionary, (done, total) => onProgress('Comparaison', done, total));
+  } finally {
+    try { incoming?.close(); }
+    finally { await pool.removeVfs(); }
+  }
+}
+
 async function execute(type, payload = {}, onProgress) {
+  if (type === 'compareSQLite') return compareSQLite(payload.dictionaryId, payload.file, onProgress);
   if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
   if (type === 'releaseStagingCopy') return releaseStagingCopy(payload.dictionaryId);
   if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
