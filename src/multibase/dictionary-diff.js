@@ -1,6 +1,6 @@
 import { compareEntryIdentity } from './comparison.js';
 import {
-  getDictionarySources, getOutgoingRelations, validateDictionaryDatabase
+  getDictionarySources, getEntryFields, getOutgoingRelations, prepareOutgoingLookup, validateDictionaryDatabase
 } from './sqlite-adapters.js';
 
 const MAX_DETAILS_PER_CATEGORY = 50;
@@ -13,8 +13,13 @@ function canonical(value) {
   return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
 }
 
-function isEmpty(value) {
-  return value == null || value === '';
+function isEmptyField(row, kind) {
+  let value = row?.content;
+  if (kind === 'pathologies' && row) {
+    value = row.content_json;
+    try { value = JSON.parse(value); } catch { /* Retain the original value. */ }
+  }
+  return value == null || value === '' || (Array.isArray(value) && value.length === 0);
 }
 
 function* entries(db, validation) {
@@ -61,13 +66,19 @@ function sourceKeys(rows) {
 export function previewDictionaryDiff(local, incoming, dictionary, progress = () => {}) {
   const a = validateDictionaryDatabase(local, dictionary, { allowDifferentCount: true });
   const b = validateDictionaryDatabase(incoming, dictionary, { allowDifferentCount: true });
+  const names = new Map([...getEntryFields(local, dictionary), ...getEntryFields(incoming, dictionary)]
+    .map(field => [String(field.field_key), field.label]));
+  const sourceTables = new Set(a.tables);
+  const incomingTables = new Set(b.tables);
+  const sourceRelations = prepareOutgoingLookup(local, dictionary, sourceTables);
+  const incomingRelations = prepareOutgoingLookup(incoming, dictionary, incomingTables);
   const counts = {};
   const details = {};
   const record = (category, entry, components = []) => {
     counts[category] = (counts[category] ?? 0) + 1;
     details[category] ??= [];
     if (details[category].length < MAX_DETAILS_PER_CATEGORY) {
-      details[category].push({ id: String(entry.id), title: entry.title, components });
+      details[category].push({ id: String(entry.id), title: entry.title, components: components.map(key => names.get(key) || key) });
     }
   };
   const measure = (before, after) => {
@@ -95,7 +106,6 @@ export function previewDictionaryDiff(local, incoming, dictionary, progress = ()
       else if (identity === 'propose-removal' && !before.deleted) record('incomingDeletion', after);
       else if (before.deleted && after.deleted) record('identical', before);
       else {
-        const contentKey = a.kind === 'pathologies' ? 'content_json' : 'content';
         const enrichments = [];
         const differences = [];
         if (measure(before, after)) differences.push('Intitulé ou métadonnées');
@@ -103,14 +113,14 @@ export function previewDictionaryDiff(local, incoming, dictionary, progress = ()
           const left = before.fields.get(key);
           const right = after.fields.get(key);
           if (canonical(left) === canonical(right)) continue;
-          if (!left && right && !isEmpty(right[contentKey])) enrichments.push(key);
+          if (!left && right && !isEmptyField(right, a.kind)) enrichments.push(key);
           else differences.push(key);
         }
-        const localSources = sourceKeys(getDictionarySources(local, dictionary, before.id));
-        const incomingSources = sourceKeys(getDictionarySources(incoming, dictionary, after.id));
+        const localSources = sourceKeys(getDictionarySources(local, dictionary, before.id, sourceTables));
+        const incomingSources = sourceKeys(getDictionarySources(incoming, dictionary, after.id, incomingTables));
         if (canonical(localSources) !== canonical(incomingSources)) differences.push('Sources');
-        const localRelations = relationKeys(getOutgoingRelations(local, dictionary, before.id));
-        const importedRelations = relationKeys(getOutgoingRelations(incoming, dictionary, after.id));
+        const localRelations = relationKeys(getOutgoingRelations(local, dictionary, before.id, sourceRelations));
+        const importedRelations = relationKeys(getOutgoingRelations(incoming, dictionary, after.id, incomingRelations));
         if (canonical(localRelations) !== canonical(importedRelations)) differences.push('Relations');
         if (enrichments.length) record('enriched', after, enrichments);
         if (differences.length) record('different', after, differences);

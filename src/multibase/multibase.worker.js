@@ -160,6 +160,7 @@ async function openDictionary(dictionaryId) {
     }
   }
   try {
+    if (record?.importKey) db.exec('PRAGMA trusted_schema=OFF');
     const validation = validateDictionaryDatabase(db, dictionary);
     activeDb = db; activeId = dictionaryId; activeFile = fileName; activeValidation = validation; activeBytes = bytes;
     return { db, dictionary, fileName, validation, bytes };
@@ -400,7 +401,10 @@ async function compareSQLite(dictionaryId, file, onProgress) {
     incoming.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
     onProgress('Contrôle SQLite', 0, 0);
     verifySnapshot(incoming);
-    return previewDictionaryDiff(local, incoming, dictionary, (done, total) => onProgress('Comparaison', done, total));
+    local.exec('BEGIN');
+    try {
+      return previewDictionaryDiff(local, incoming, dictionary, (done, total) => onProgress('Comparaison', done, total));
+    } finally { local.exec('ROLLBACK'); }
   } finally {
     try { incoming?.close(); }
     finally { await pool.removeVfs(); }

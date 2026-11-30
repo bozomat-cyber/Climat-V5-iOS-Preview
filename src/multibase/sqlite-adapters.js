@@ -360,15 +360,15 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
   return { saved: true, entryId: id(entryId), fieldKey: field, value: raw };
 }
 
-export function getDictionarySources(db, dictionary, entryId) {
-  const rows = getDocumentarySources(db, dictionary, entryId);
-  if (inspectTables(db).has('climat_personal_sources')) {
+export function getDictionarySources(db, dictionary, entryId, tables = inspectTables(db)) {
+  const rows = getDocumentarySources(db, dictionary, entryId, tables);
+  if (tables.has('climat_personal_sources')) {
     rows.push(...db.selectObjects("SELECT uuid AS source_id,field_key,name,'Source personnelle' AS source_kind,url,bibliographic_reference,excerpt FROM climat_personal_sources WHERE entry_id=? ORDER BY name,uuid", [entryId]));
   }
   return rows;
 }
 
-function getDocumentarySources(db, dictionary, entryId) {
+function getDocumentarySources(db, dictionary, entryId, tables) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT fs.entry_id,fs.field_id AS field_key,fs.ordinal,fs.source_ref_json,fs.source_id,sc.source_json FROM field_sources fs LEFT JOIN source_catalog sc ON sc.source_id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_id,fs.ordinal', [entryId]);
   }
@@ -376,7 +376,7 @@ function getDocumentarySources(db, dictionary, entryId) {
     return db.selectObjects('SELECT a.entry_id,a.field_key,a.ordinal,a.source_id,a.excerpt,a.consulted_at,json_extract(a.payload_json,\'$.name\') AS source_name,json_extract(a.payload_json,\'$.source_kind\') AS source_kind,json_extract(a.payload_json,\'$.url\') AS source_url,json_extract(a.payload_json,\'$.bibliographic_reference\') AS bibliographic_reference,a.payload_json FROM source_associations a WHERE a.entry_id=? ORDER BY a.field_key,a.ordinal', [entryId]);
   }
   const sources = db.selectObjects('SELECT fs.entry_id,fs.field_key,fs.source_id,fs.excerpt,fs.consulted_at,s.name,s.source_kind,s.url,s.bibliographic_reference FROM field_sources fs LEFT JOIN sources s ON s.id=fs.source_id WHERE fs.entry_id=? ORDER BY fs.field_key,fs.source_id', [entryId]);
-  if (dictionary.id === 'prenoms' && inspectTables(db).has('prenoms_documentary_notes')) {
+  if (dictionary.id === 'prenoms' && tables.has('prenoms_documentary_notes')) {
     sources.push(...db.selectObjects("SELECT field_key,note AS excerpt,'Note documentaire' AS name FROM prenoms_documentary_notes WHERE entry_id=? ORDER BY field_key", [entryId]));
   }
   return sources;
@@ -414,16 +414,35 @@ function personalRelation(row, sourceDictionary) {
   };
 }
 
-export function getOutgoingRelations(db, dictionary, entryId) {
-  const rows = getDocumentaryOutgoing(db, dictionary, entryId);
-  if (inspectTables(db).has('climat_personal_relations')) {
+export function getOutgoingRelations(db, dictionary, entryId, options = {}) {
+  const tables = options.tables ?? inspectTables(db);
+  const rows = getDocumentaryOutgoing(db, dictionary, entryId, tables, options);
+  if (tables.has('climat_personal_relations')) {
     rows.push(...db.selectObjects('SELECT * FROM climat_personal_relations WHERE entry_id=? ORDER BY target_dictionary,target_id,relation_type', [entryId])
       .map(row => personalRelation(row, dictionary.id)));
   }
   return rows;
 }
 
-function getDocumentaryOutgoing(db, dictionary, entryId) {
+function decodeArchivedOutgoing(db, dictionary) {
+  if (!['prenoms', 'manifestes'].includes(dictionary.id)) return [];
+  return db.selectObjects('SELECT record_json FROM external_relation_archive').flatMap(({ record_json }) => {
+    const record = decodeJson(record_json);
+    return Array.isArray(record) ? record : record ? [record] : [];
+  });
+}
+
+export function prepareOutgoingLookup(db, dictionary, tables) {
+  const archive = new Map();
+  for (const row of decodeArchivedOutgoing(db, dictionary)) {
+    const key = id(row.source_entry_id);
+    if (!archive.has(key)) archive.set(key, []);
+    archive.get(key).push(row);
+  }
+  return { tables, archive, hasDirection: tables.has('entry_links') && tableColumns(db, 'entry_links').has('direction') };
+}
+
+function getDocumentaryOutgoing(db, dictionary, entryId, tables, options) {
   if (dictionary.id === 'pathologies') {
     return db.selectObjects('SELECT * FROM relations WHERE source_dictionary=? AND source_entry_id=? AND target_entry_id IS NOT NULL ORDER BY target_dictionary,target_entry_id,relation_type', [dictionary.id, entryId])
       .map(pathologyRelation);
@@ -432,19 +451,15 @@ function getDocumentaryOutgoing(db, dictionary, entryId) {
     return db.selectObjects('SELECT * FROM relations WHERE direction=\'out\' AND (owner_entry_id=? OR entry_id=?) ORDER BY ordinal', [entryId, entryId])
       .map(anatomyRelation);
   }
-  const hasExternal = inspectTables(db).has('multibase_external_relations');
-  const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + (tableColumns(db, 'entry_links').has('direction') ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE entry_id=?' + (hasExternal ? unclassifiedEntryLink : '') + ' ORDER BY relation_type,related_entry_id', [entryId])
+  const hasExternal = tables.has('multibase_external_relations');
+  const internal = db.selectObjects('SELECT entry_id AS source_entry_id,related_entry_id AS target_entry_id,relation_type,' + ((options.hasDirection ?? tableColumns(db, 'entry_links').has('direction')) ? 'direction' : 'NULL AS direction') + ',note FROM entry_links WHERE entry_id=?' + (hasExternal ? unclassifiedEntryLink : '') + ' ORDER BY relation_type,related_entry_id', [entryId])
     .map((row) => ({ ...row, sourceDictionary: dictionary.id, targetDictionary: dictionary.id, sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: 'entry_links' }));
   const external = hasExternal
     ? db.selectObjects('SELECT * FROM multibase_external_relations WHERE source_dictionary_code=? AND source_entry_id=? ORDER BY target_dictionary_code,target_entry_id,relation_type', [dictionary.id, entryId])
       .map((row) => ({ ...row, sourceDictionary: normalizeCode(row.source_dictionary_code), targetDictionary: normalizeCode(row.target_dictionary_code), sourceId: id(row.source_entry_id), targetId: id(row.target_entry_id), sourceTable: row.source_table || 'multibase_external_relations' }))
     : [];
-  const archived = ['prenoms', 'manifestes'].includes(dictionary.id)
-    ? db.selectObjects('SELECT source_dictionary,target_dictionary,record_json FROM external_relation_archive').flatMap((row) => {
-        const record = decodeJson(row.record_json);
-        return Array.isArray(record) ? record.filter((x) => String(x.source_entry_id) === id(entryId)) : record && id(record.source_entry_id) === id(entryId) ? [record] : [];
-      })
-    : [];
+  const archived = options.archive ? options.archive.get(id(entryId)) ?? [] :
+    decodeArchivedOutgoing(db, dictionary).filter(row => id(row.source_entry_id) === id(entryId));
   return [...internal, ...external, ...archived];
 }
 
