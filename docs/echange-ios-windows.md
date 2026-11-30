@@ -1,6 +1,6 @@
 # Échange documentaire CliMat V5 iOS et Windows
 
-Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. La gestion permet aussi de prévisualiser une SQLite individuelle. L’import de sauvegarde, la restauration intégrale et la fusion restent à intégrer.
+Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. La gestion permet aussi de prévisualiser une SQLite individuelle. La restauration ZIP peut réinstaller les dictionnaires absents. Le remplacement des bases installées et la fusion restent à intégrer.
 
 ## Distribution officielle
 
@@ -15,6 +15,8 @@ Pour construire le paquet, préparer les neuf assets intacts sous les noms de me
 Le ZIP de sauvegarde contient `manifest.json` et un fichier `<dictionnaire>.sqlite` par dictionnaire disponible. Le manifeste comprend `format`, `createdAt`, `partial`, `missing` et `dictionaries`. Chaque membre est décrit par `id`, `file`, `bytes`, `sha256` et `originSha256`. L’origine désigne l’empreinte officielle enregistrée lors de l’installation. Elle ne constitue pas à elle seule une preuve de filiation au niveau des rubriques. L’export brut contient les journaux SQLite déjà présents dans la base.
 
 Depuis Gestion des dictionnaires, l’action d’export prépare la sauvegarde. Enregistrer ou partager le fichier, puis fermer et effacer la copie temporaire. Sur iPhone, la taille maximale pouvant être partagée ou téléchargée reste à mesurer.
+
+Pour restaurer, choisir **Restaurer une sauvegarde ZIP** et sélectionner le ZIP produit par l’application. Les dictionnaires déjà installés et ceux dont une installation est interrompue sont conservés. Une nouvelle sélection du même ZIP reprend les dictionnaires absents. Le résultat indique le statut de chacun. Les SQLite brutes peuvent être comparées depuis la ligne du dictionnaire.
 
 ## Corbeille locale
 

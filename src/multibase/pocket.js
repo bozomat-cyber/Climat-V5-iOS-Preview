@@ -1,9 +1,10 @@
 import './pocket.css';
 import { BlobReader, TextReader, ZipWriter } from '@zip.js/zip.js/index-native.js';
 import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes, installedDistribution } from './catalog.js';
+import { BACKUP_FORMAT } from './personal-backup.js';
 import { openOfficialPackage } from './official-package.js';
 import { discardRejectedNewInstall } from './install-safety.js';
-import { installRecordsDb } from './install-records.js';
+import { insertInstallRecord, installRecordsDb } from './install-records.js';
 import { OpfsSyncWriter } from '../opfs-sync-writer.js';
 import { pumpZstdFile } from '../zstd-file-pump.js';
 import { createSQLiteHeaderValidator } from '../sqlite-header.js';
@@ -1005,7 +1006,7 @@ async function installSelectedFile(file, dictionaryId) {
     if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
     await rpc('close');
     phase = 'Enregistrement de l’installation';
-    await saveInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
+    await insertInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
     await rpc('releaseStagingCopy', { dictionaryId }).catch(error => console.warn('Copie temporaire conservée', error));
     installed = await listVerifiedInstalled();
     renderDictionarySections(); await renderInstallList();
@@ -1130,6 +1131,34 @@ $('#official-package').addEventListener('change', () => {
 });
 $('#cancel-install-all').addEventListener('click', () => { stopGroupInstallation = true; });
 
+$('#restore-backup').addEventListener('click', () => {
+  if (installationBusy || exportBusy || comparisonBusy) return;
+  const input = $('#backup-to-restore');
+  input.value = '';
+  input.click();
+});
+$('#backup-to-restore').addEventListener('change', async () => {
+  const file = $('#backup-to-restore').files?.[0];
+  if (!file || installationBusy || exportBusy || comparisonBusy) return;
+  const message = $('#restore-message');
+  installationBusy = true;
+  try {
+    statusMessage(message, 'Validation de la sauvegarde ZIP…');
+    const results = await rpc('restorePersonalBackup', { file }, ({ label, done, total }) => {
+      statusMessage(message, 'Restauration · ' + labelFor(label) + ' · ' + Math.floor(100 * done / total) + ' %');
+    });
+    const label = { restored: 'restauré', installed: 'déjà installé', interrupted: 'installation partielle existante', error: 'erreur' };
+    statusMessage(message, results.map((item) =>
+      labelFor(item.id) + ' · ' + label[item.status] + (item.message ? ' (' + item.message + ')' : '')
+    ).join(' | '), results.some((item) => item.status === 'error'));
+  } catch (error) {
+    statusMessage(message, 'Restauration interrompue · ' + error.message, true);
+  } finally {
+    installationBusy = false;
+    await renderInstallList();
+  }
+});
+
 let comparisonTarget;
 let comparisonBusy = false;
 const comparisonLabels = {
@@ -1205,7 +1234,7 @@ async function prepareExport(dictionaryId = null) {
     const ids = new Set(records.map((row) => row.id));
     const missing = DICTIONARIES.filter((dictionary) => !ids.has(dictionary.id)).map((dictionary) => dictionary.id);
     const manifest = {
-      format: 'climat-v5-backup-zip-v1',
+      format: BACKUP_FORMAT,
       createdAt: new Date().toISOString(),
       partial: missing.length > 0,
       missing,
@@ -1307,7 +1336,7 @@ async function listVerifiedInstalled() {
     const file = fileById.get(dictionary.id);
     const record = recordById.get(dictionary.id);
     const version = record && installedDistribution(dictionary, record.sqliteSha256);
-    if (file && (!version || record.fileName !== file.fileName || file.bytes < version.sqliteBytes)) {
+    if (file && (!version || record.fileName !== file.fileName || (!record.importKey && file.bytes < version.sqliteBytes))) {
       partialInstallations.add(dictionary.id);
     }
   }
@@ -1315,7 +1344,7 @@ async function listVerifiedInstalled() {
     const file = fileById.get(dictionary.id);
     const record = recordById.get(dictionary.id);
     const version = record && installedDistribution(dictionary, record.sqliteSha256);
-    if (!file || !version || record.fileName !== file.fileName || file.bytes < version.sqliteBytes) return [];
+    if (!file || !version || record.fileName !== file.fileName || (!record.importKey && file.bytes < version.sqliteBytes)) return [];
     return [{ ...file, ...record, bytes: file.bytes }];
   });
   return installed;

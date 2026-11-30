@@ -2,11 +2,12 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
+import { openPersonalBackup } from './personal-backup.js';
 import { previewDictionaryDiff } from './dictionary-diff.js';
 import { backupDatabase, streamDatabaseFile, verifySnapshot } from './sqlite-snapshot.js';
 import { inspectWasmResponse } from '../wasm-response.js';
 import { DICTIONARIES, installedDistribution } from './catalog.js';
-import { markInstallStoredInPool, readInstallRecord } from './install-records.js';
+import { markInstallStoredInPool, readInstallRecord, insertInstallRecord } from './install-records.js';
 import {
   createPersonalEntry, editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry, getEntryFields,
   getDictionarySources, getOutgoingRelations, isEntryTrashed, listTrashedEntries, searchDictionary, setEntryTrashState, validateDictionaryDatabase
@@ -89,6 +90,13 @@ const dictionaryFor = (dictionaryId) => {
 };
 const fileNameFor = (dictionaryId) => 'climat-v5-ios-preview-dict-' + (dictionaryId === 'resolutions' ? 'resolutions-pocket-v1' : dictionaryId) + '.sqlite';
 
+function logicalName(dictionaryId, record, version) {
+  if (record?.importKey && /^[a-f0-9-]{36}$/.test(record.importKey)) {
+    return '/' + dictionaryId + '-restore-' + record.importKey + '.sqlite';
+  }
+  return '/' + dictionaryId + '-' + version.sqliteSha256 + '.sqlite';
+}
+
 async function rootDirectory() {
   if (!navigator.storage?.getDirectory) throw new Error('OPFS n’est pas disponible dans ce navigateur.');
   return navigator.storage.getDirectory();
@@ -111,7 +119,7 @@ async function openDictionary(dictionaryId) {
   const record = await readInstallRecord(dictionaryId);
   const version = record?.fileName === fileName ? installedDistribution(dictionary, record.sqliteSha256) : dictionary;
   if (!version) throw new Error('Version locale inconnue.');
-  const logical = '/' + dictionaryId + '-' + version.sqliteSha256 + '.sqlite';
+  const logical = logicalName(dictionaryId, record, version);
   const supportsNative = typeof sqlite3.oo1.OpfsDb === 'function';
   const supportsPool = typeof sqlite3.installOpfsSAHPoolVfs === 'function';
   // An update can enable the native VFS on a browser that used SAHPOOL before.
@@ -120,7 +128,7 @@ async function openDictionary(dictionaryId) {
     ? await existingDictionaryPool(root, dictionaryId)
     : null;
   let db;
-  let bytes = version.sqliteBytes;
+  let bytes = record?.importKey ? record.bytes : version.sqliteBytes;
   if (previousPool?.getFileNames().includes(logical)) {
     db = new previousPool.OpfsSAHPoolDb(logical, 'w');
   } else {
@@ -223,9 +231,11 @@ async function listInstalled({ verifiedOnly = false } = {}) {
     if (installed.has(dictionary.id)) continue;
     const record = await readInstallRecord(dictionary.id);
     if (record?.storage === 'pool') {
+      const version = installedDistribution(dictionary, record.sqliteSha256);
+      if (!version) continue;
       await ensureSQLite();
       const pool = await existingDictionaryPool(root, record.id);
-      const logical = '/' + record.id + '-' + record.sqliteSha256 + '.sqlite';
+      const logical = logicalName(record.id, record, version);
       if (pool?.getFileNames().includes(logical)) installed.set(record.id, record);
     }
   }
@@ -397,7 +407,83 @@ async function compareSQLite(dictionaryId, file, onProgress) {
   }
 }
 
+async function restoreBackupMember(bundle, item, onProgress) {
+  const dictionary = dictionaryFor(item.id);
+  if (await readInstallRecord(item.id)) return 'installed';
+  const root = await rootDirectory();
+  const fileName = fileNameFor(item.id);
+  try {
+    await root.getFileHandle(fileName);
+    return 'interrupted';
+  } catch (error) {
+    if (error.name !== 'NotFoundError') throw error;
+  }
+  await ensureSQLite();
+  const estimate = await navigator.storage?.estimate?.();
+  if (estimate?.quota && item.bytes > estimate.quota - estimate.usage) throw new Error('Espace disponible insuffisant.');
+  const importKey = crypto.randomUUID();
+  const record = {
+    id: item.id, fileName, importKey, bytes: item.bytes, sqliteSha256: item.originSha256,
+    snapshotSha256: item.sha256, storage: 'pool', modified: true, installedAt: new Date().toISOString()
+  };
+  const path = logicalName(item.id, record, dictionary);
+  const pool = await dictionaryPool(item.id);
+  const stream = new TransformStream();
+  const reader = stream.readable.getReader();
+  const extraction = bundle.extract(item, stream.writable);
+  // The consumer verifies the digest after the ZIP reader has checked its CRC.
+  extraction.catch(() => {});
+  let stored = false;
+  try {
+    let count = 0;
+    const digest = sha256.create();
+    await pool.importDb(path, async () => {
+      const { done, value } = await reader.read();
+      if (done) return undefined;
+      count += value.length;
+      if (count > item.bytes) throw new Error('Le membre dépasse sa taille déclarée.');
+      digest.update(value);
+      onProgress(item.id, count, item.bytes);
+      return value;
+    });
+    await extraction;
+    if (count !== item.bytes || bytesToHex(digest.digest()) !== item.sha256) throw new Error('SHA-256 de sauvegarde incorrecte.');
+    const db = new pool.OpfsSAHPoolDb(path, 'r');
+    try {
+      db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
+      if (db.selectValue("SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'")) {
+        throw new Error('Cette sauvegarde contient des déclencheurs SQLite incompatibles.');
+      }
+      validateDictionaryDatabase(db, dictionary);
+      verifySnapshot(db);
+    } finally { db.close(); }
+    await insertInstallRecord(record);
+    stored = true;
+    return 'restored';
+  } finally {
+    if (!stored) {
+      await reader.cancel().catch(() => {});
+      await extraction.catch(() => {});
+      pool.unlink(path);
+    }
+    reader.releaseLock();
+  }
+}
+
+async function restorePersonalBackup(file, onProgress) {
+  const bundle = await openPersonalBackup(file);
+  const results = [];
+  try {
+    for (const item of bundle.dictionaries) {
+      try { results.push({id: item.id, status: await restoreBackupMember(bundle, item, onProgress)}); }
+      catch (error) { results.push({id: item.id, status: 'error', message: error.message}); }
+    }
+    return results;
+  } finally { await bundle.close(); }
+}
+
 async function execute(type, payload = {}, onProgress) {
+  if (type === 'restorePersonalBackup') return restorePersonalBackup(payload.file, onProgress);
   if (type === 'compareSQLite') return compareSQLite(payload.dictionaryId, payload.file, onProgress);
   if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
   if (type === 'releaseStagingCopy') return releaseStagingCopy(payload.dictionaryId);

@@ -19,6 +19,16 @@ export async function readInstallRecord(dictionaryId) {
   });
 }
 
+export async function insertInstallRecord(record) {
+  const db = await installRecordsDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('dictionaries', 'readwrite');
+    tx.objectStore('dictionaries').add(record);
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error ?? new Error('Une installation existe déjà pour ce dictionnaire.'));
+  });
+}
+
 export async function markInstallStoredInPool(record) {
   const db = await installRecordsDb();
   return new Promise((resolve, reject) => {
