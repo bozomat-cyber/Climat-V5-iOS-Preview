@@ -1,4 +1,5 @@
 import './pocket.css';
+import { BlobReader, TextReader, ZipWriter } from '@zip.js/zip.js/index-native.js';
 import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes, installedDistribution } from './catalog.js';
 import { openOfficialPackage } from './official-package.js';
 import { discardRejectedNewInstall } from './install-safety.js';
@@ -32,10 +33,10 @@ let globalTimer;
 let dictionaryTimer;
 const PAGE_SIZE = 40;
 
-function rpc(type, payload = {}) {
+function rpc(type, payload = {}, onProgress) {
   const id = ++sequence;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, onProgress });
     worker.postMessage({ id, type, payload });
   });
 }
@@ -43,6 +44,7 @@ worker.addEventListener('message', (event) => {
   const message = event.data || {};
   const item = pending.get(message.id);
   if (!item) return;
+  if (message.progress) { item.onProgress?.(message.progress); return; }
   pending.delete(message.id);
   if (message.error) item.reject(Object.assign(new Error(message.error), { name: message.errorName || 'Error' }));
   else item.resolve(message.result);
@@ -658,11 +660,17 @@ function renderInstallRow(dictionary, record) {
   }
   const actions = el('div', 'install-actions');
   actions.append(button);
+  if (record) {
+    const exportButton = el('button', 'pocket-secondary', 'Exporter ce dictionnaire');
+    exportButton.type = 'button';
+    exportButton.addEventListener('click', () => void prepareExport(dictionary.id));
+    actions.append(exportButton);
+  }
   if (record || partialInstallations.has(dictionary.id)) {
-    const remove = el('button', 'pocket-secondary delete-dictionary', 'Supprimer les données');
+    const remove = el('button', 'pocket-secondary delete-dictionary', 'Désinstaller ce dictionnaire');
     remove.type = 'button';
     remove.addEventListener('click', async () => {
-      if (editMode || installationBusy || document.querySelector('.install-row button:disabled')) return;
+      if (editMode || installationBusy || exportBusy || document.querySelector('.install-row button:disabled')) return;
       if (!confirm('Supprimer les données locales de « ' + dictionary.label + ' » ? Les modifications personnelles de ce dictionnaire seront perdues. Les autres dictionnaires et les originaux GitHub seront conservés.')) return;
       const buttons = [...document.querySelectorAll('.install-row button')];
       buttons.forEach(b => b.disabled = true);
@@ -835,7 +843,7 @@ async function installSelectedFile(file, dictionaryId) {
 }
 $('#dictionary-file').addEventListener('change', async () => {
   const file = $('#dictionary-file').files?.[0];
-  if (!file || !installTarget || installationBusy) return;
+  if (!file || !installTarget || installationBusy || exportBusy) return;
   installationBusy = true;
   $('#install-all').disabled = true;
   const target = installTarget; installTarget = null;
@@ -935,9 +943,109 @@ $('#install-all').addEventListener('click', () => {
 });
 $('#official-package').addEventListener('change', () => {
   const file = $('#official-package').files?.[0];
-  if (file && !installationBusy) void installOfficialGroup(file);
+  if (file && !installationBusy && !exportBusy) void installOfficialGroup(file);
 });
 $('#cancel-install-all').addEventListener('click', () => { stopGroupInstallation = true; });
+
+let currentExport;
+let exportBusy = false;
+
+async function closeExport() {
+  if (!currentExport) return;
+  URL.revokeObjectURL(currentExport.url);
+  await (await getRoot()).removeEntry(currentExport.storageName);
+  currentExport = null;
+  $('#export-result').replaceChildren();
+}
+
+async function prepareExport(dictionaryId = null) {
+  if (exportBusy || installationBusy) return;
+  const message = $('#export-message');
+  const result = $('#export-result');
+  const temporary = new Set();
+  exportBusy = true;
+  let root, writer;
+  try {
+    await closeExport();
+    root = await getRoot();
+    const records = (await listVerifiedInstalled()).filter((row) => !dictionaryId || row.id === dictionaryId);
+    if (!records.length) throw new Error('Aucun dictionnaire installé à exporter.');
+    const ids = new Set(records.map((row) => row.id));
+    const missing = DICTIONARIES.filter((dictionary) => !ids.has(dictionary.id)).map((dictionary) => dictionary.id);
+    const manifest = {
+      format: 'climat-v5-backup-zip-v1',
+      createdAt: new Date().toISOString(),
+      partial: missing.length > 0,
+      missing,
+      dictionaries: []
+    };
+    const storageName = dictionaryId ? null : 'climat-export-' + crypto.randomUUID() + '.zip';
+    let zip;
+    if (storageName) {
+      temporary.add(storageName);
+      writer = new OpfsSyncWriter();
+      await writer.open(storageName);
+      zip = new ZipWriter(new WritableStream({ write: (chunk) => writer.write(chunk) }), { useWebWorkers: false });
+    }
+    let snapshot;
+    for (const [index, record] of records.entries()) {
+      const prefix = (index + 1) + ' / ' + records.length + ' · ' + labelFor(record.id);
+      statusMessage(message, prefix + ' · Préparation');
+      snapshot = await rpc('exportSnapshot', { dictionaryId: record.id }, ({ label, done, total }) => {
+        statusMessage(message, prefix + ' · ' + label + ' ' + (total ? Math.floor(100 * done / total) : 0) + ' %');
+      });
+      temporary.add(snapshot.fileName);
+      if (zip) {
+        const name = record.id + '.sqlite';
+        const source = await (await root.getFileHandle(snapshot.fileName)).getFile();
+        statusMessage(message, prefix + ' · Écriture de l’archive');
+        await zip.add(name, new BlobReader(source), { level: 0 });
+        manifest.dictionaries.push({
+          id: record.id, file: name, bytes: snapshot.bytes, sha256: snapshot.sha256, originSha256: snapshot.originSha256
+        });
+        await root.removeEntry(snapshot.fileName);
+        temporary.delete(snapshot.fileName);
+      }
+    }
+    if (zip) {
+      await zip.add('manifest.json', new TextReader(JSON.stringify(manifest, null, 2)), { level: 0 });
+      await zip.close();
+      await writer.close();
+      writer = null;
+    }
+    const finalName = storageName || snapshot.fileName;
+    const file = await (await root.getFileHandle(finalName)).getFile();
+    const name = dictionaryId ? dictionaryId + '.sqlite' : manifest.partial ? 'CliMat_V5_Sauvegarde_partielle.zip' : 'CliMat_V5_Sauvegarde.zip';
+    const url = URL.createObjectURL(file);
+    currentExport = { url, storageName: finalName };
+    temporary.delete(finalName);
+    const download = el('a', 'pocket-secondary', 'Enregistrer la sauvegarde');
+    download.href = url;
+    download.download = name;
+    result.append(download);
+    const shareFile = new File([file], name, { type: dictionaryId ? 'application/vnd.sqlite3' : 'application/zip' });
+    if (navigator.canShare?.({ files: [shareFile] })) {
+      const share = el('button', 'pocket-secondary', 'Partager');
+      share.addEventListener('click', () => navigator.share({ files: [shareFile] }).catch((error) => {
+        if (error.name !== 'AbortError') statusMessage(message, error.message, true);
+      }));
+      result.append(share);
+    }
+    const discard = el('button', 'pocket-secondary', 'Fermer et effacer la copie temporaire');
+    discard.addEventListener('click', () => closeExport().then(() => statusMessage(message, '')).catch((error) => statusMessage(message, error.message, true)));
+    result.append(discard);
+    statusMessage(message, !dictionaryId && manifest.partial
+      ? 'Sauvegarde partielle prête. Dictionnaires absents · ' + missing.map(labelFor).join(', ')
+      : 'Sauvegarde prête · ' + formatBytes(file.size));
+  } catch (error) {
+    await writer?.abort().catch(() => {});
+    statusMessage(message, 'Export interrompu · ' + error.message, true);
+  } finally {
+    await Promise.all([...temporary].map((name) => root.removeEntry(name).catch(() => {})));
+    exportBusy = false;
+  }
+}
+$('#export-all').addEventListener('click', () => void prepareExport());
 
 const idb = installRecordsDb();
 async function saveInstallRecord(record) {

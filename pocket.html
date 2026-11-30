@@ -49,12 +49,16 @@
       <p class="pocket-muted">Choisissez le fichier SQLite ou l’archive .sqlite.zst d’un dictionnaire depuis Fichiers. L’archive est décompressée progressivement dans OPFS et vérifiée avant ouverture. Les fichiers sont privés : ouvrez d’abord leur Release GitHub en étant connecté, puis enregistrez l’asset dans Fichiers.</p>
       <details class="pocket-panel"><summary>À propos de CliMat</summary><p>CliMat est un outil documentaire de consultation. Les interprétations symboliques ne constituent pas des causes médicales scientifiquement établies et ne remplacent ni un diagnostic, ni un avis, ni un traitement médical.</p></details>
       <div class="entry-actions">
+        <button id="export-all" class="pocket-secondary" type="button">Exporter tous les dictionnaires</button>
         <button id="install-all" class="pocket-primary" type="button">Installer tous les dictionnaires</button>
         <button id="cancel-install-all" class="pocket-secondary" type="button" hidden>Interrompre après ce dictionnaire</button>
       </div>
+      <p class="pocket-small"><a class="pocket-link" href="https://github.com/bozomat-cyber/CliMat-V5-Automatisation/releases/download/climat-v5-ios-dictionnaires-20261130/CliMat_V5_Dictionnaires_Officiels.zip" target="_blank" rel="noopener noreferrer">Télécharger le paquet officiel · 56,9 Mio</a></p>
       <input id="official-package" type="file" accept=".zip,application/zip" hidden>
       <progress id="group-progress" max="9" value="0" aria-label="Progression globale" hidden></progress>
       <p id="group-message" class="pocket-message" role="status"></p>
+      <div id="export-result" class="entry-actions"></div>
+      <p id="export-message" class="pocket-message" role="status"></p>
       <div id="storage-estimate" class="pocket-panel"></div>
       <div id="install-list" class="install-list"></div>
       <progress id="install-progress" max="100" hidden></progress>

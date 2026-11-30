@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url';
+import { backupDatabase, streamDatabaseFile } from './sqlite-snapshot.js';
 import { inspectWasmResponse } from '../wasm-response.js';
 import { DICTIONARIES, installedDistribution } from './catalog.js';
 import { markInstallStoredInPool, readInstallRecord } from './install-records.js';
@@ -200,7 +201,7 @@ async function releasePathologiesStagingCopy() {
   return true;
 }
 
-async function listInstalled() {
+async function listInstalled({ verifiedOnly = false } = {}) {
   const root = await rootDirectory();
   const installed = new Map();
   for await (const [name, handle] of root.entries()) {
@@ -211,6 +212,11 @@ async function listInstalled() {
     const dictionary = DICTIONARIES.find((item) => item.id === dictionaryId);
     if (!dictionary) continue;
     const file = await handle.getFile();
+    if (verifiedOnly) {
+      const record = await readInstallRecord(dictionaryId);
+      const version = record && installedDistribution(dictionary, record.sqliteSha256);
+      if (!version || record.fileName !== name || file.size < version.sqliteBytes) continue;
+    }
     installed.set(dictionaryId, { id: dictionaryId, bytes: file.size, lastModified: file.lastModified, fileName: name });
   }
   if (!installed.has('pathologies')) {
@@ -231,7 +237,7 @@ async function searchOne(dictionaryId, term, limit, offset = 0) {
 }
 
 async function searchAll(term, limit = 50) {
-  const installed = await listInstalled();
+  const installed = await listInstalled({ verifiedOnly: true });
   const collected = [];
   const perDictionaryLimit = Math.max(1, Math.min(20, Math.ceil(limit / Math.max(1, installed.length)) + 2));
   for (const item of installed) {
@@ -250,7 +256,7 @@ async function searchAll(term, limit = 50) {
 
 async function incomingAll(dictionaryId, entryId) {
   const target = dictionaryFor(dictionaryId);
-  const installed = await listInstalled();
+  const installed = await listInstalled({ verifiedOnly: true });
   const relations = [];
   for (const source of installed) {
     try {
@@ -305,7 +311,43 @@ async function deleteDictionary(dictionaryId) {
   }
   return {deleted: true, beforeBytes, afterBytes, removedBytes: beforeBytes - afterBytes};
 }
-async function execute(type, payload = {}) {
+async function exportSnapshot(dictionaryId, onProgress) {
+  const record = await readInstallRecord(dictionaryId);
+  if (!record) throw new Error('Dictionnaire non installé.');
+  const { db } = await openDictionary(dictionaryId);
+  const root = await rootDirectory();
+  const key = 'climat-export-' + crypto.randomUUID();
+  const fileName = key + '.sqlite';
+  const pool = await sqlite3.installOpfsSAHPoolVfs({name: key, directory: '.' + key, initialCapacity: 3});
+  let snapshot, target;
+  let completed = false;
+  try {
+    snapshot = new pool.OpfsSAHPoolDb('/snapshot.sqlite', 'c');
+    backupDatabase(sqlite3, db, snapshot, (done, total) => onProgress('Copie SQLite', done, total));
+    target = await (await root.getFileHandle(fileName, {create: true})).createSyncAccessHandle();
+    const digest = sha256.create();
+    const bytes = streamDatabaseFile(sqlite3, snapshot, (chunk, offset, total) => {
+      if (target.write(chunk, {at: offset}) !== chunk.byteLength) throw new Error('Écriture de sauvegarde incomplète.');
+      digest.update(chunk);
+      onProgress('Préparation du fichier', offset + chunk.byteLength, total);
+    });
+    target.flush();
+    if (target.getSize() !== bytes) throw new Error('Taille de la sauvegarde incorrecte.');
+    completed = true;
+    return { fileName, bytes, sha256: bytesToHex(digest.digest()), originSha256: record.sqliteSha256 };
+  } finally {
+    try {
+      target?.close();
+      snapshot?.close();
+      await pool.removeVfs();
+    } finally {
+      if (!completed) await root.removeEntry(fileName).catch(() => {});
+    }
+  }
+}
+
+async function execute(type, payload = {}, onProgress) {
+  if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
   if (type === 'releasePathologiesStagingCopy') return releasePathologiesStagingCopy();
   if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
   if (type === 'status') {
@@ -321,6 +363,7 @@ async function execute(type, payload = {}) {
   if (type === 'open' || type === 'verifyInstall') {
     const opened = await openDictionary(payload.dictionaryId);
     if (type === 'verifyInstall' && opened.db.selectValue('PRAGMA quick_check') !== 'ok') {
+      await closeActive();
       throw new Error('Le contrôle d’intégrité SQLite a échoué.');
     }
     return { dictionary: opened.dictionary, entryCount: opened.validation.entryCount, bytes: opened.bytes, fileName: opened.fileName };
@@ -380,7 +423,13 @@ let requestQueue = Promise.resolve();
 self.addEventListener('message', (event) => {
   const message = event.data || {};
   const task = requestQueue.then(async () => {
-    try { self.postMessage({ id: message.id, result: await execute(message.type, message.payload || {}) }); }
+    let lastProgress = 0;
+    const onProgress = (label, done, total) => {
+      if (done !== total && Date.now() - lastProgress < 200) return;
+      lastProgress = Date.now();
+      self.postMessage({ id: message.id, progress: { label, done, total } });
+    };
+    try { self.postMessage({ id: message.id, result: await execute(message.type, message.payload || {}, onProgress) }); }
     catch (error) { self.postMessage({ id: message.id, error: String(error?.message || error), errorName: error?.name || 'Error' }); }
   });
   requestQueue = task.then(() => undefined, () => undefined);

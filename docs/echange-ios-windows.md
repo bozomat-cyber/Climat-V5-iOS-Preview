@@ -1,6 +1,6 @@
 # Échange documentaire CliMat V5 iOS et Windows
 
-Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. Les commandes de sauvegarde et de fusion requièrent encore leur intégration à SQLite et à l’interface.
+Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. L’import de sauvegarde, la restauration et la fusion restent à intégrer.
 
 ## Distribution officielle
 
@@ -10,9 +10,13 @@ L’installation groupée conserve les dictionnaires déjà disponibles. Après 
 
 Pour construire le paquet, préparer les neuf assets intacts sous les noms de membre puis lancer `node scripts/build-official-package.mjs ARCHIVES_DIR OUTPUT_DIR` avec Python 3.11+ et zstd. La sortie inclut l’archive, son manifeste et SHA256SUMS. Le script contrôle les empreintes, les effectifs et l’intégrité SQLite native avant de publier les fichiers dans le dossier de sortie.
 
-## Sauvegarde personnelle proposée
+## Sauvegarde personnelle `climat-v5-backup-zip-v1`
 
-Le ZIP de sauvegarde doit contenir une SQLite autonome par dictionnaire et un manifeste versionné. Une sauvegarde partielle doit énumérer les dictionnaires absents. Les métadonnées transactionnelles doivent résider dans la SQLite afin d’accompagner aussi un export individuel brut. Le manifeste doit enregistrer les versions documentaires d’origine, les empreintes, les tailles et les références de filiation.
+Le ZIP de sauvegarde contient `manifest.json` et un fichier `<dictionnaire>.sqlite` par dictionnaire disponible. Le manifeste comprend `format`, `createdAt`, `partial`, `missing` et `dictionaries`. Chaque membre est décrit par `id`, `file`, `bytes`, `sha256` et `originSha256`. L’origine désigne l’empreinte officielle enregistrée lors de l’installation. Elle ne constitue pas à elle seule une preuve de filiation au niveau des rubriques. L’export brut contient les journaux SQLite déjà présents dans la base.
+
+Depuis Gestion des dictionnaires, l’action d’export prépare la sauvegarde. Enregistrer ou partager le fichier, puis fermer et effacer la copie temporaire. Sur iPhone, la taille maximale pouvant être partagée ou téléchargée reste à mesurer.
+
+## Conventions de fusion proposées
 
 Les identifiants historiques restent qualifiés par le dictionnaire. Un UUID aléatoire sous-tend l’identité d’une nouvelle fiche personnelle et doit voyager avec le contenu. Un identifiant SQLite local reste nécessaire avec un schéma entier. L’import doit remapper les collisions de clés techniques et leurs associations, en conservant l’UUID documentaire. Les titres servent à l’affichage et à la recherche. Les Georges 4956 et 19937 restent deux entrées.
 

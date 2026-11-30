@@ -152,7 +152,8 @@ async function handleRequest(message) {
     if (action === 'open') {
       fileName = String(message.fileName || '');
       const resumableDictionaryFile = /^climat-v5-ios-preview-dict-(?:anatomie|resolutions|resolutions-pocket-v1|lettres|memoires-transgenerationnelles|emotions|conflits|pathologies|prenoms|manifestes)\.sqlite$/i.test(fileName);
-      if (!/^climat-stage-[a-z0-9-]+\.sqlite$/i.test(fileName) && !resumableDictionaryFile) throw new Error('Nom de fichier OPFS temporaire invalide.');
+      const exportArchive = /^climat-export-[a-f0-9-]{36}\.zip$/.test(fileName);
+      if (!/^climat-stage-[a-z0-9-]+\.sqlite$/i.test(fileName) && !resumableDictionaryFile && !exportArchive) throw new Error('Nom de fichier OPFS temporaire invalide.');
       const requestedBlockBytes = message.writeBlockBytes === undefined ? WRITE_BLOCK_BYTES : Number(message.writeBlockBytes);
       if (!Number.isSafeInteger(requestedBlockBytes) || requestedBlockBytes < 256 * 1024 || requestedBlockBytes > 8 * 1024 * 1024) {
         throw new RangeError('Taille de bloc OPFS hors des valeurs testables (256 Kio à 8 Mio).');
