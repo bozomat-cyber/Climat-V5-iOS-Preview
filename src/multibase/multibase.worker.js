@@ -8,7 +8,7 @@ import { DICTIONARIES, installedDistribution } from './catalog.js';
 import { markInstallStoredInPool, readInstallRecord } from './install-records.js';
 import {
   editEntryTitle, editFieldValue, findIncomingFromDictionary, getDictionaryEntry,
-  getDictionarySources, getOutgoingRelations, searchDictionary, validateDictionaryDatabase
+  getDictionarySources, getOutgoingRelations, isEntryTrashed, listTrashedEntries, searchDictionary, setEntryTrashState, validateDictionaryDatabase
 } from './sqlite-adapters.js';
 
 let sqliteReady;
@@ -261,7 +261,8 @@ async function incomingAll(dictionaryId, entryId) {
   for (const source of installed) {
     try {
       const { db, dictionary } = await openDictionary(source.id);
-      relations.push(...findIncomingFromDictionary(db, dictionary, target, entryId));
+      relations.push(...findIncomingFromDictionary(db, dictionary, target, entryId)
+        .filter((relation) => !isEntryTrashed(db, relation.sourceId)));
     } catch (error) {
       console.warn('Dictionnaire non accessible :', error.message);
     } finally {
@@ -393,6 +394,12 @@ async function execute(type, payload = {}, onProgress) {
   if (type === 'close') { await closeActive(); return { closed: true }; }
   if (type === 'search') return searchOne(payload.dictionaryId, payload.term || '', payload.limit, payload.offset);
   if (type === 'searchAll') return searchAll(payload.term || '', payload.limit);
+  if (type === 'trashList' || type === 'trashEntry' || type === 'restoreEntry' || type === 'entryTrashed') {
+    const { db, dictionary } = await openDictionary(payload.dictionaryId);
+    if (type === 'trashList') return listTrashedEntries(db, dictionary);
+    if (type === 'entryTrashed') return isEntryTrashed(db, payload.entryId);
+    return setEntryTrashState(db, dictionary, payload.entryId, type === 'trashEntry');
+  }
   if (type === 'entry') {
     const opened = await openDictionary(payload.dictionaryId);
     const result = getDictionaryEntry(opened.db, opened.dictionary, payload.entryId);

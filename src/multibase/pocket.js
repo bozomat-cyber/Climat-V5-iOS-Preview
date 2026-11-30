@@ -481,9 +481,17 @@ function appendRelation(node, relation, incoming = false) {
   const left = el('span');
   const heading = el('strong', '', endpointTitle || labelFor(dictId) + ' · ' + String(entryId || 'cible absente'));
   left.append(heading);
-  if (available && entryId && !endpointTitle) {
-    if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
-    else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
+  if (available && entryId) {
+    if (!endpointTitle) {
+      if (dictId === currentDictionary.id && String(entryId) === String(currentEntry?.id)) heading.textContent = currentEntry.title;
+      else void rpc('entry', {dictionaryId:dictId, entryId}).then(data => { if (data?.entry?.title) heading.textContent = data.entry.title; }).catch(() => {});
+    }
+    void rpc('entryTrashed', { dictionaryId: dictId, entryId }).then((trashed) => {
+      if (!trashed) return;
+      row.disabled = true;
+      row.title = 'Fiche dans la corbeille';
+      left.append(el('small', 'relation-note', 'Fiche dans la corbeille'));
+    }).catch(() => {});
   }
   if (endpointTitle || available) left.append(el('small', 'relation-note', labelFor(dictId)));
   if (relation.relation_type && !node.classList.contains('field-relations')) left.append(el('span', 'relation-note', ' · ' + relation.relation_type));
@@ -608,6 +616,68 @@ $('#save-edit').addEventListener('click', async () => {
   finally { button.disabled = false; }
 });
 
+$('#trash-entry').addEventListener('click', async () => {
+  const button = $('#trash-entry');
+  const dictionaryId = currentDictionary.id;
+  const entryId = currentEntry.id;
+  const title = currentEntry.title;
+  button.disabled = true;
+  try {
+    const [outgoing, incoming] = await Promise.all([
+      rpc('outgoing', { dictionaryId, entryId }),
+      rpc('incoming', { dictionaryId, entryId })
+    ]);
+    if (currentEntry?.id !== entryId || currentDictionary?.id !== dictionaryId || !editMode) return;
+    const incomplete = installed.length < DICTIONARIES.length
+      ? ' Des relations entrantes peuvent aussi se trouver dans les dictionnaires absents.' : '';
+    const confirmed = confirm('Placer « ' + title + ' » dans la corbeille ? ' +
+      outgoing.length + ' relation(s) sortante(s) et ' + incoming.length +
+      ' relation(s) entrante(s) détectée(s). Les références seront conservées et la fiche pourra être restaurée.' + incomplete);
+    if (!confirmed) return;
+    await markDictionaryModified(dictionaryId);
+    await rpc('trashEntry', { dictionaryId, entryId });
+    editMode = false;
+    back();
+  } catch (error) {
+    statusMessage($('#entry-message'), error.message, true);
+  } finally { button.disabled = false; }
+});
+
+function renderTrash(dictionary) {
+  const details = el('details', 'pocket-panel');
+  const body = el('div');
+  details.append(el('summary', '', 'Corbeille'), body);
+  details.addEventListener('toggle', async () => {
+    if (!details.open) return;
+    const refresh = async () => {
+      const rows = await rpc('trashList', { dictionaryId: dictionary.id });
+      body.replaceChildren();
+      if (!rows.length) body.append(el('p', 'pocket-muted', 'Corbeille vide.'));
+      for (const row of rows) {
+        const item = el('div', 'trash-row');
+        const restore = el('button', 'pocket-secondary', 'Restaurer');
+        restore.type = 'button';
+        restore.addEventListener('click', async () => {
+          restore.disabled = true;
+          try {
+            await markDictionaryModified(dictionary.id);
+            await rpc('restoreEntry', { dictionaryId: dictionary.id, entryId: row.id });
+            await refresh();
+          } catch (error) {
+            statusMessage($('#install-message'), error.message, true);
+            restore.disabled = false;
+          }
+        });
+        item.append(el('span', '', row.title), restore);
+        body.append(item);
+      }
+    };
+    try { await refresh(); }
+    catch (error) { body.replaceChildren(el('p', 'pocket-message error', error.message)); }
+  });
+  return details;
+}
+
 async function showManage(targetId = null) {
   currentDictionary = targetId ? DICTIONARIES.find((d) => d.id === targetId) : currentDictionary;
   showScreen('manage-screen');
@@ -658,6 +728,7 @@ function renderInstallRow(dictionary, record) {
     });
     details.append(audit);
   }
+  if (record) details.append(renderTrash(dictionary));
   const actions = el('div', 'install-actions');
   actions.append(button);
   if (record) {

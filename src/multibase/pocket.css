@@ -54,7 +54,7 @@ h2{font-family:"Playfair Display",Georgia,serif;font-size:22px}
 .field-absence{color:#83877f;font-style:italic}
 .edit-field{display:block;width:100%;min-height:115px;resize:vertical;border:1px solid #c8c9be;border-radius:10px;padding:10px;background:#fffdf8;line-height:1.5}
 .edit-title{width:100%;font:inherit;font-family:"Playfair Display",Georgia,serif;font-weight:700;font-size:clamp(28px,6vw,42px);border:1px solid #c8c9be;border-radius:10px;padding:7px 9px}
-.entry-actions{display:flex;justify-content:flex-end;gap:9px;margin:14px 0}
+.entry-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:9px;margin:14px 0}
 .source-list{display:grid;gap:10px;margin-top:12px}
 .source-item{border-top:1px solid #e0ddd3;padding-top:10px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .source-item:first-child{border-top:0;padding-top:0}
@@ -105,3 +105,5 @@ progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-colo
 
 .birth-statistics{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:0}
 .birth-statistics dd{margin:0;font-variant-numeric:tabular-nums}
+
+.trash-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;overflow-wrap:anywhere}

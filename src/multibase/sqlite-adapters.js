@@ -72,6 +72,45 @@ function decodeJson(value) {
   try { return JSON.parse(value); } catch { return value; }
 }
 
+const hasTrash = (db) => Boolean(db.selectValue(
+  "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='climat_entry_trash'"
+));
+const visibleEntry = "NOT EXISTS (SELECT 1 FROM climat_entry_trash t WHERE t.entry_id=CAST(e.id AS TEXT) AND t.state='trashed')";
+
+export function isEntryTrashed(db, entryId) {
+  return hasTrash(db) && Boolean(db.selectValue(
+    "SELECT 1 FROM climat_entry_trash WHERE entry_id=? AND state='trashed'", [id(entryId)]
+  ));
+}
+
+export function listTrashedEntries(db, dictionary) {
+  if (!hasTrash(db)) return [];
+  const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
+  return db.selectObjects(
+    "SELECT t.entry_id AS id,e.title,t.changed_at FROM climat_entry_trash t JOIN entries e ON CAST(e.id AS TEXT)=t.entry_id WHERE t.state='trashed' AND e.dictionary_code=? ORDER BY t.changed_at DESC", [code]
+  );
+}
+
+export function setEntryTrashState(db, dictionary, entryId, trashed) {
+  const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
+  db.transaction(() => {
+    if (!db.selectValue('SELECT 1 FROM entries WHERE id=? AND dictionary_code=?', [entryId, code])) {
+      throw new Error('Fiche introuvable.');
+    }
+    const previouslyTrashed = isEntryTrashed(db, entryId);
+    if (previouslyTrashed === trashed) return;
+    db.exec(`CREATE TABLE IF NOT EXISTS climat_entry_trash (
+      entry_id TEXT PRIMARY KEY NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('trashed','restored')),
+      changed_at TEXT NOT NULL
+    )`);
+    runPrepared(db, 'INSERT INTO climat_entry_trash(entry_id,state,changed_at) VALUES(?,?,?) ON CONFLICT(entry_id) DO UPDATE SET state=excluded.state,changed_at=excluded.changed_at',
+      [id(entryId), trashed ? 'trashed' : 'restored', new Date().toISOString()]);
+    recordUserEdit(db, dictionary, entryId, '__trash__', previouslyTrashed, trashed);
+  });
+  return { trashed };
+}
+
 export function searchDictionary(db, dictionary, term = '', limit = 50, offset = 0) {
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const q = String(term || '').trim();
@@ -81,6 +120,7 @@ export function searchDictionary(db, dictionary, term = '', limit = 50, offset =
   const valueColumn = columns.has('content') ? 'content' : 'content_json';
   const normalized = tableColumns(db, 'entries').has('normalized_title') ? 'e.normalized_title' : 'e.title';
   const clauses = ['e.dictionary_code=?'];
+  if (hasTrash(db)) clauses.push(visibleEntry);
   const bind = [code];
   if (q) {
     const pattern = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
@@ -96,6 +136,7 @@ export function searchDictionary(db, dictionary, term = '', limit = 50, offset =
 }
 
 export function getDictionaryEntry(db, dictionary, entryId) {
+  if (isEntryTrashed(db, entryId)) return null;
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const entry = db.selectObject('SELECT * FROM entries WHERE id=? AND dictionary_code=? LIMIT 1', [entryId, code]);
   if (!entry) return null;

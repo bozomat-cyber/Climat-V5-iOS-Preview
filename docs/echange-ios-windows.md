@@ -16,6 +16,10 @@ Le ZIP de sauvegarde contient `manifest.json` et un fichier `<dictionnaire>.sqli
 
 Depuis Gestion des dictionnaires, l’action d’export prépare la sauvegarde. Enregistrer ou partager le fichier, puis fermer et effacer la copie temporaire. Sur iPhone, la taille maximale pouvant être partagée ou téléchargée reste à mesurer.
 
+## Corbeille locale
+
+Chaque base utilise au besoin `climat_entry_trash(entry_id, state, changed_at)`. Le marqueur `trashed` masque la fiche dans la recherche et la consultation, tout en conservant ses données et les références dans les tables historiques. Le marqueur `restored` rend à nouveau la fiche disponible. Les changements figurent aussi dans le journal d’édition sous la clé `__trash__`. La purge définitive reste à intégrer.
+
 ## Conventions de fusion proposées
 
 Les identifiants historiques restent qualifiés par le dictionnaire. Un UUID aléatoire sous-tend l’identité d’une nouvelle fiche personnelle et doit voyager avec le contenu. Un identifiant SQLite local reste nécessaire avec un schéma entier. L’import doit remapper les collisions de clés techniques et leurs associations, en conservant l’UUID documentaire. Les titres servent à l’affichage et à la recherche. Les Georges 4956 et 19937 restent deux entrées.
