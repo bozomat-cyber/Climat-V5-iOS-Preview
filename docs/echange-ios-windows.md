@@ -1,0 +1,23 @@
+# Échange documentaire CliMat V5 iOS et Windows
+
+Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. Les commandes de sauvegarde et de fusion requièrent encore leur intégration à SQLite et à l’interface.
+
+## Distribution officielle
+
+Le ZIP `climat-v5-distribution-zip-v1` contient `manifest.json` et les neuf fichiers `<dictionnaire>.sqlite.zst`. Les fichiers ZIP sont stockés sans recompression. Le manifeste décrit pour chaque dictionnaire l’identité, la distribution GitHub, l’effectif, les tailles et les SHA-256 du membre et du SQLite décompressé. L’application compare les champs techniques au catalogue embarqué.
+
+L’installation groupée conserve les dictionnaires déjà disponibles. Après interruption, resélectionner le même paquet. Le registre d’installation et les fichiers OPFS servent à retrouver les bases validées et à reprendre la décompression de la base interrompue.
+
+Pour construire le paquet, préparer les neuf assets intacts sous les noms de membre puis lancer `node scripts/build-official-package.mjs ARCHIVES_DIR OUTPUT_DIR` avec Python 3.11+ et zstd. La sortie inclut l’archive, son manifeste et SHA256SUMS. Le script contrôle les empreintes, les effectifs et l’intégrité SQLite native avant de publier les fichiers dans le dossier de sortie.
+
+## Sauvegarde personnelle proposée
+
+Le ZIP de sauvegarde doit contenir une SQLite autonome par dictionnaire et un manifeste versionné. Une sauvegarde partielle doit énumérer les dictionnaires absents. Les métadonnées transactionnelles doivent résider dans la SQLite afin d’accompagner aussi un export individuel brut. Le manifeste doit enregistrer les versions documentaires d’origine, les empreintes, les tailles et les références de filiation.
+
+Les identifiants historiques restent qualifiés par le dictionnaire. Un UUID aléatoire sous-tend l’identité d’une nouvelle fiche personnelle et doit voyager avec le contenu. Un identifiant SQLite local reste nécessaire avec un schéma entier. L’import doit remapper les collisions de clés techniques et leurs associations, en conservant l’UUID documentaire. Les titres servent à l’affichage et à la recherche. Les Georges 4956 et 19937 restent deux entrées.
+
+La comparaison d’une rubrique s’appuie sur des empreintes de valeurs typées. Le codage doit distinguer ligne absente, valeur SQL NULL, texte vide, valeur structurée et suppression explicite. Pour établir une filiation, les deux branches doivent présenter les empreintes de la même référence vérifiable. Le journal d’édition iOS actuel peut informer sur des modifications locales, avec une limite historique puisque son encodage regroupe la valeur NULL et l’absence. Les suppressions volontaires nécessitent un marqueur persistant, y compris après vidage de la corbeille.
+
+Les sources s’identifient par une description structurée complète et leurs associations aux rubriques. Les relations utilisent les identités qualifiées de la source et de la cible, et le type. Les deux ensembles nécessitent un suivi des suppressions volontaires. Après une fusion, la transaction de chaque dictionnaire doit pouvoir être relue dans un historique compact, et le journal groupé doit conserver la progression entre transactions indépendantes.
+
+La fusion doit reprendre les nouveautés compatibles, conserver les modifications locales et soumettre les conflits et suppressions à arbitrage. La restauration remplace les données par une sauvegarde validée, après une nouvelle sauvegarde de la base active et confirmation explicite. La validation sur le logiciel Windows métier reste à réaliser après implémentation du contrat.

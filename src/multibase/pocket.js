@@ -1,5 +1,6 @@
 import './pocket.css';
 import { DICTIONARIES, TOTAL_ARCHIVE_BYTES, TOTAL_SQLITE_BYTES, formatBytes, installedDistribution } from './catalog.js';
+import { openOfficialPackage } from './official-package.js';
 import { discardRejectedNewInstall } from './install-safety.js';
 import { installRecordsDb } from './install-records.js';
 import { OpfsSyncWriter } from '../opfs-sync-writer.js';
@@ -14,6 +15,8 @@ const worker = new Worker(new URL('./multibase.worker.js', import.meta.url), { t
 let sequence = 0;
 const pending = new Map();
 let installTarget = null;
+let installationBusy = false;
+let stopGroupInstallation = false;
 let installed = [];
 let partialInstallations = new Set();
 let currentDictionary = null;
@@ -98,7 +101,6 @@ function back() {
 window.addEventListener('popstate', () => { void restorePrevious(); });
 $('#back-button').addEventListener('click', back);
 $('#manage-button').addEventListener('click', () => { pushRoute(); showManage(); });
-$('#manage-link').addEventListener('click', () => { pushRoute(); showManage(); });
 
 function el(tag, className = '', text = '') {
   const node = document.createElement(tag);
@@ -125,28 +127,39 @@ function resultButton(row, onClick) {
   button.addEventListener('click', onClick);
   return button;
 }
-function renderDictionaryCards() {
-  const grid = $('#dictionary-grid');
-  grid.replaceChildren();
-  for (const dictionary of DICTIONARIES) {
-    const record = installed.find((item) => item.id === dictionary.id);
-    const button = el('button', 'dictionary-card');
+const homeSections = new Map([
+  ['anatomie', '◇'], ['pathologies', '✚'], ['conflits', '⇄'], ['emotions', '♡'],
+  ['memoires-transgenerationnelles', '⌘'], ['prenoms', 'Aa'], ['lettres', '✉'],
+  ['resolutions', '✓'], ['manifestes', '✧']
+]);
+
+function renderDictionarySections() {
+  const list = $('#dictionary-grid');
+  list.replaceChildren();
+  for (const [id, glyph] of homeSections) {
+    const dictionary = DICTIONARIES.find((item) => item.id === id);
+    const record = installed.find((item) => item.id === id);
+    const interrupted = partialInstallations.has(id);
+    const button = el('button', 'dictionary-section');
     button.type = 'button';
-    const title = el('strong', '', dictionary.label);
-    const meta = el('span', 'card-meta', dictionary.entries.toLocaleString('fr-FR') + ' entrées · ' + formatBytes(dictionary.sqliteBytes));
-    const state = el('span', 'card-state' + (record ? ' available' : ''), record ? 'Disponible hors ligne' : 'Non installé');
-    button.append(title, meta, state);
+    const icon = el('span', 'dictionary-section-icon', glyph);
+    const arrow = el('span', 'result-arrow', '›');
+    icon.setAttribute('aria-hidden', 'true');
+    arrow.setAttribute('aria-hidden', 'true');
+    const state = record ? 'Disponible' : interrupted ? 'Interrompue' : 'Non installé';
+    button.append(icon, el('strong', '', dictionary.label), el('small', 'dictionary-state', state), arrow);
     button.addEventListener('click', () => {
-      if (record) { pushRoute(); void openDictionary(dictionary.id); }
-      else { pushRoute(); showManage(dictionary.id); }
+      pushRoute();
+      if (record) void openDictionary(id);
+      else void showManage(id);
     });
-    grid.append(button);
+    list.append(button);
   }
 }
 async function refreshInstalled() {
   try { installed = await listVerifiedInstalled(); }
   catch { installed = []; }
-  renderDictionaryCards();
+  renderDictionarySections();
 }
 async function searchGlobal(push = true) {
   clearTimeout(globalTimer);
@@ -619,6 +632,7 @@ function renderInstallRow(dictionary, record) {
   button.type = 'button';
   button.addEventListener('click', () => {
     if (record) { pushRoute(); void openDictionary(dictionary.id); return; }
+    if (installationBusy) return;
     installTarget = dictionary.id;
     $('#dictionary-file').value = '';
     $('#dictionary-file').click();
@@ -648,7 +662,7 @@ function renderInstallRow(dictionary, record) {
     const remove = el('button', 'pocket-secondary delete-dictionary', 'Supprimer les données');
     remove.type = 'button';
     remove.addEventListener('click', async () => {
-      if (editMode || document.querySelector('.install-row button:disabled')) return;
+      if (editMode || installationBusy || document.querySelector('.install-row button:disabled')) return;
       if (!confirm('Supprimer les données locales de « ' + dictionary.label + ' » ? Les modifications personnelles de ce dictionnaire seront perdues. Les autres dictionnaires et les originaux GitHub seront conservés.')) return;
       const buttons = [...document.querySelectorAll('.install-row button')];
       buttons.forEach(b => b.disabled = true);
@@ -684,7 +698,7 @@ async function renderInstallList() {
     const persisted = await navigator.storage?.persisted?.();
     $('#storage-estimate').textContent = 'Volume décompressé total : ' + formatBytes(TOTAL_SQLITE_BYTES) + ' • archives : ' + formatBytes(TOTAL_ARCHIVE_BYTES) + '. Espace utilisé estimé : ' + formatBytes(estimate?.usage || 0) + ' / ' + formatBytes(estimate?.quota || 0) + '. Stockage persistant accordé : ' + (persisted ? 'oui' : 'non confirmé') + '.';
   } catch { $('#storage-estimate').textContent = 'Volume total estimé : ' + formatBytes(TOTAL_SQLITE_BYTES) + ' décompressés.'; }
-  renderDictionaryCards();
+  renderDictionarySections();
 }
 
 function getRoot() {
@@ -751,6 +765,7 @@ async function installSelectedFile(file, dictionaryId) {
       const fromChunk = chunk.subarray(0, prefixEnd - start);
       if (expectedPrefix.length !== fromChunk.length || expectedPrefix.some((byte, i) => byte !== fromChunk[i])) throw new Error('La reprise ne correspond plus au contenu partiellement installé.');
     }
+    if (end > dictionary.sqliteBytes) throw new Error('La décompression dépasse la taille attendue.');
     if (end > resumeBytes) {
       const skip = Math.max(0, resumeBytes - start);
       await writer.write(chunk.subarray(skip));
@@ -794,7 +809,7 @@ async function installSelectedFile(file, dictionaryId) {
     if (!header.valid) throw new Error(dictionary.label + ' · étape signature SQLite : en-tête SQLite invalide.');
     validatedOutput = true;
     await writer.close(); opened = false;
-    const validation = await rpc('open', { dictionaryId });
+    const validation = await rpc('verifyInstall', { dictionaryId });
     if (validation.entryCount !== dictionary.entries) throw new Error('Effectif SQLite inattendu.');
     await rpc('close');
     await saveInstallRecord({ id: dictionaryId, fileName, bytes: dictionary.sqliteBytes, sqliteSha256: dictionary.sqliteSha256, installedAt: new Date().toISOString(), modified: false });
@@ -802,7 +817,7 @@ async function installSelectedFile(file, dictionaryId) {
       await rpc('releasePathologiesStagingCopy').catch(error => console.warn('Copie temporaire conservée', error));
     }
     installed = await listVerifiedInstalled();
-    renderDictionaryCards(); await renderInstallList();
+    renderDictionarySections(); await renderInstallList();
     statusMessage($('#install-message'), dictionary.label + ' est installé et vérifié.');
   } catch (error) {
     if (opened) { try { await writer.abort(); } catch { /* preserve an interrupted write for safe recovery */ } }
@@ -820,7 +835,9 @@ async function installSelectedFile(file, dictionaryId) {
 }
 $('#dictionary-file').addEventListener('change', async () => {
   const file = $('#dictionary-file').files?.[0];
-  if (!file || !installTarget) return;
+  if (!file || !installTarget || installationBusy) return;
+  installationBusy = true;
+  $('#install-all').disabled = true;
   const target = installTarget; installTarget = null;
   const buttons = document.querySelectorAll('.install-row button'); buttons.forEach((button) => { button.disabled = true; });
   try {
@@ -829,10 +846,98 @@ $('#dictionary-file').addEventListener('change', async () => {
   } catch (error) {
     statusMessage($('#install-message'), 'Installation interrompue ou refusée : ' + error.message, true);
   } finally {
+    installationBusy = false;
+    $('#install-all').disabled = false;
     buttons.forEach((button) => { button.disabled = false; });
     await renderInstallList();
   }
 });
+
+async function verifyArchiveDigest(file, dictionary) {
+  const digest = sha256.create();
+  const reader = file.stream().getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      digest.update(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (bytesToHex(digest.digest()) !== dictionary.archiveSha256) {
+    throw new Error('SHA-256 incorrecte pour ' + dictionary.label + '.');
+  }
+}
+
+async function installOfficialGroup(file) {
+  const progress = $('#group-progress');
+  const message = $('#group-message');
+  const cancel = $('#cancel-install-all');
+  installationBusy = true;
+  stopGroupInstallation = false;
+  $('#install-all').disabled = true;
+  cancel.hidden = false;
+  progress.hidden = false;
+  progress.value = 0;
+  let bundle;
+  let done = 0;
+  try {
+    statusMessage(message, 'Lecture du manifeste du paquet officiel…');
+    bundle = await openOfficialPackage(file);
+    installed = await listVerifiedInstalled();
+    const available = new Set(installed.map((record) => record.id));
+    const remaining = DICTIONARIES.filter((dictionary) => !available.has(dictionary.id));
+    done = available.size;
+    progress.value = done;
+    // A verified, previously installed dictionary counts toward progress.
+    for (const dictionary of remaining) {
+      if (stopGroupInstallation) break;
+      statusMessage(message, 'Vérification de l’archive ' + dictionary.label + '…');
+      await verifyArchiveDigest(await bundle.readMember(dictionary), dictionary);
+    }
+    const estimate = await navigator.storage?.estimate?.();
+    const required = remaining.reduce((total, dictionary) => total + dictionary.sqliteBytes, 0)
+      + Math.max(0, ...remaining.map((dictionary) => dictionary.sqliteBytes));
+    if (!stopGroupInstallation && estimate?.quota && required > estimate.quota - estimate.usage) {
+      throw new Error('Espace disponible estimé insuffisant pour l’installation et la copie de travail SQLite.');
+    }
+    for (const dictionary of remaining) {
+      if (stopGroupInstallation) break;
+      statusMessage(message, done + ' / ' + DICTIONARIES.length + ' disponibles · ' + dictionary.label);
+      const archive = await bundle.readMember(dictionary);
+      await installSelectedFile(archive, dictionary.id);
+      done++;
+      progress.value = done;
+    }
+    statusMessage(message, done === DICTIONARIES.length ? 'Les neuf dictionnaires sont disponibles.' :
+      'Installation interrompue · ' + done + ' / ' + DICTIONARIES.length + ' disponibles. Rouvrez ce paquet pour reprendre.');
+  } catch (error) {
+    statusMessage(message, done + ' / ' + DICTIONARIES.length + ' disponibles · ' + error.message, true);
+  } finally {
+    try {
+      await bundle?.close();
+    } finally {
+      installationBusy = false;
+      $('#install-all').disabled = false;
+      cancel.hidden = true;
+      $('#install-progress').hidden = true;
+      await renderInstallList();
+    }
+  }
+}
+
+$('#install-all').addEventListener('click', () => {
+  if (installationBusy) return;
+  const input = $('#official-package');
+  input.value = '';
+  input.click();
+});
+$('#official-package').addEventListener('change', () => {
+  const file = $('#official-package').files?.[0];
+  if (file && !installationBusy) void installOfficialGroup(file);
+});
+$('#cancel-install-all').addEventListener('click', () => { stopGroupInstallation = true; });
 
 const idb = installRecordsDb();
 async function saveInstallRecord(record) {

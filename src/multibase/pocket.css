@@ -18,18 +18,18 @@ h2{font-family:"Playfair Display",Georgia,serif;font-size:22px}
 .pocket-search{display:flex;gap:10px;align-items:center;background:#fffdf8;border:1px solid #d8d4c9;border-radius:17px;padding:0 16px;min-height:54px;box-shadow:0 3px 12px rgba(45,50,40,.05);margin:18px 0 12px}
 .pocket-search span{font-size:25px;color:#687067}
 .pocket-search input{border:0;outline:0;background:transparent;min-width:0;width:100%;font-size:16px;color:#292c28;padding:14px 0}
-.pocket-section-head{display:flex;align-items:center;justify-content:space-between;margin:30px 0 14px}
-.pocket-section-head h2{margin:0}
-.pocket-text-button{border:0;background:transparent;color:#526752;font-weight:700;padding:8px}
-.dictionary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
-.dictionary-card{border:1px solid #d4d1c6;border-radius:16px;background:#f8f6ef;padding:14px;text-align:left;color:inherit;min-height:110px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 3px 10px rgba(40,45,35,.04)}
-.dictionary-card:active,.pocket-result:active{transform:scale(.99);background:#efede4}
-.dictionary-card strong{font-size:15px;line-height:1.3}
-.card-meta{font-size:12px;color:#757c72;margin-top:8px}
-.card-state{display:inline-flex;align-self:flex-start;margin-top:11px;background:#e7e7dc;color:#677062;font-size:11px;border-radius:99px;padding:4px 8px}
-.card-state.available{background:#e0eee3;color:#3d6950}
-.card-install{color:#536650;font-weight:700}
-.pocket-storage-note,.pocket-small{font-size:12px;line-height:1.5;color:#71766e;margin:22px 0 0}
+.pocket-subtitle{font-size:clamp(23px,6.6vw,36px);margin-bottom:0}
+#home-screen .pocket-search{margin:12px 0 6px}
+#global-search-hint{margin-bottom:8px;font-size:12px}
+#global-results:not(:empty){margin-bottom:12px}
+.dictionary-list{display:grid;background:#f8f6ef;border:1px solid #d4d1c6;border-radius:14px;overflow:hidden}
+.dictionary-section{display:grid;grid-template-columns:24px minmax(0,1fr) auto 12px;align-items:center;gap:8px;min-height:44px;padding:4px 11px;background:transparent;border:0;text-align:left;color:inherit}
+.dictionary-section + .dictionary-section{border-top:1px solid #e4e0d5}
+.dictionary-section strong{font-size:14px;line-height:1.2;overflow-wrap:anywhere}
+.dictionary-section-icon{color:#526752;font-weight:600;text-align:center}
+.dictionary-state{font-size:11px;color:#586756}
+.dictionary-section:active,.pocket-result:active{background:#efede4}
+.pocket-small{font-size:12px;line-height:1.5;color:#71766e;margin:22px 0 0}
 .pocket-page-heading{margin:12px 0 12px}
 .pocket-page-heading h1{margin-bottom:6px}
 .pocket-results{display:grid;gap:8px}
@@ -75,7 +75,7 @@ progress{width:100%;height:10px;border-radius:99px;margin:16px 0 4px;accent-colo
 #storage-estimate{font-size:14px;line-height:1.55}
 .pocket-footer{position:fixed;bottom:0;left:0;right:0;min-height:calc(48px + env(safe-area-inset-bottom));padding:10px max(16px,env(safe-area-inset-left)) calc(10px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-right));display:flex;justify-content:space-between;gap:8px;background:rgba(233,229,218,.97);border-top:1px solid #d6d1c4;color:#697068;font-size:11px;z-index:4}
 .pocket-footer span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(min-width:620px){.dictionary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.pocket-main{padding-top:38px}.dictionary-card{min-height:128px}}
+@media(min-width:620px){.pocket-main{padding-top:38px}}
 
 /* Reading layout: keep native hidden semantics even on flex containers. */
 [hidden]{display:none!important}

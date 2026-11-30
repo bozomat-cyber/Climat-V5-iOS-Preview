@@ -318,8 +318,11 @@ async function execute(type, payload = {}) {
     };
   }
   if (type === 'listInstalled') return listInstalled();
-  if (type === 'open') {
+  if (type === 'open' || type === 'verifyInstall') {
     const opened = await openDictionary(payload.dictionaryId);
+    if (type === 'verifyInstall' && opened.db.selectValue('PRAGMA quick_check') !== 'ok') {
+      throw new Error('Le contrôle d’intégrité SQLite a échoué.');
+    }
     return { dictionary: opened.dictionary, entryCount: opened.validation.entryCount, bytes: opened.bytes, fileName: opened.fileName };
   }
   if (type === 'sizeReport') {

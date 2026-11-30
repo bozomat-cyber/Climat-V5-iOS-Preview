@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-title" content="CliMat V5">
   <link rel="manifest" href="./pocket.webmanifest">
   <link rel="apple-touch-icon" href="./icon-180.png">
-  <title>CliMat V5 — Dictionnaire de poche</title>
+  <title>CliMat V5 — Mes décodages dans la poche</title>
 </head>
 <body class="pocket-body">
   <header class="pocket-topbar">
@@ -18,14 +18,11 @@
   </header>
   <main class="pocket-main">
     <section id="home-screen">
-      <p class="pocket-eyebrow">DICTIONNAIRE DE POCHE</p>
-      <h1>Vos dictionnaires, sur cet appareil.</h1>
+      <h1 class="pocket-subtitle">Mes décodages dans la poche</h1>
       <label class="pocket-search"><span aria-hidden="true">⌕</span><input id="global-search" type="search" placeholder="Rechercher dans les dictionnaires installés" autocomplete="off"></label>
       <p id="global-search-hint" class="pocket-muted">Installez un dictionnaire pour commencer la consultation hors ligne.</p>
       <div id="global-results" class="pocket-results"></div>
-      <div class="pocket-section-head"><h2>Les neuf dictionnaires</h2><button id="manage-link" class="pocket-text-button" type="button">Installation</button></div>
-      <div id="dictionary-grid" class="dictionary-grid"></div>
-      <p class="pocket-storage-note">Les données restent sur cet appareil. Le stockage d’une application web peut être supprimé par iOS ou lors de l’effacement des données de Safari. Gardez une sauvegarde de vos fichiers originaux.</p>
+      <nav id="dictionary-grid" class="dictionary-list" aria-label="Dictionnaires"></nav>
     </section>
 
     <section id="dictionary-screen" hidden>
@@ -48,8 +45,15 @@
     </section>
 
     <section id="manage-screen" hidden>
-      <p class="pocket-eyebrow">GESTION LOCALE</p><h1>Installer les dictionnaires</h1>
+      <h1>Gestion des dictionnaires</h1>
       <p class="pocket-muted">Choisissez le fichier SQLite ou l’archive .sqlite.zst d’un dictionnaire depuis Fichiers. L’archive est décompressée progressivement dans OPFS et vérifiée avant ouverture. Les fichiers sont privés : ouvrez d’abord leur Release GitHub en étant connecté, puis enregistrez l’asset dans Fichiers.</p>
+      <div class="entry-actions">
+        <button id="install-all" class="pocket-primary" type="button">Installer tous les dictionnaires</button>
+        <button id="cancel-install-all" class="pocket-secondary" type="button" hidden>Interrompre après ce dictionnaire</button>
+      </div>
+      <input id="official-package" type="file" accept=".zip,application/zip" hidden>
+      <progress id="group-progress" max="9" value="0" aria-label="Progression globale" hidden></progress>
+      <p id="group-message" class="pocket-message" role="status"></p>
       <div id="storage-estimate" class="pocket-panel"></div>
       <div id="install-list" class="install-list"></div>
       <progress id="install-progress" max="100" hidden></progress>
