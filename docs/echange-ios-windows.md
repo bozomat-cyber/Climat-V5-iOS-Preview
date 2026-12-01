@@ -1,6 +1,6 @@
 # Échange documentaire CliMat V5 iOS et Windows
 
-Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. La gestion permet aussi de prévisualiser une SQLite individuelle. La restauration ZIP peut réinstaller les dictionnaires absents. La fusion couvre les intitulés, rubriques textuelles et ajouts personnels compatibles. Le remplacement des bases installées et la fusion des sources et relations de fiches existantes restent à intégrer.
+Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. Les exports standard individuels et groupés produisent des sauvegardes ZIP compressées. L’action **Exporter la SQLite brute** fournit le fichier individuel utilisé par la comparaison et la fusion. La gestion permet aussi de prévisualiser une SQLite individuelle. La restauration ZIP peut réinstaller les dictionnaires absents. La fusion couvre les intitulés, rubriques textuelles et ajouts personnels compatibles. Le remplacement des bases installées et la fusion des sources et relations de fiches existantes restent à intégrer.
 
 ## Distribution officielle
 
