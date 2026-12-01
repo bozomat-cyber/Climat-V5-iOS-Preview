@@ -423,7 +423,7 @@ function personalRelation(row, sourceDictionary) {
   return {
     sourceDictionary, sourceId: id(row.entry_id),
     targetDictionary: row.target_dictionary, targetId: row.target_id,
-    relation_type: row.relation_type, note: row.note
+    relation_type: row.relation_type, note: row.note, sourceTable: 'climat_personal_relations'
   };
 }
 

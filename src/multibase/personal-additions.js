@@ -26,10 +26,17 @@ export function planPersonalAdditions(local, incoming, dictionary, localTables, 
     const filled = entry.fields.filter(field => field.hasRow);
     const badSource = sourceRows.some(row => row.source_kind !== 'Source personnelle' || !isPersonalUuid(row.source_id) ||
       localSourceUuids.has(row.source_id) || !row.name || (row.url && !/^https?:\/\//i.test(row.url)));
+    const metadata = entry.entry;
+    const customEntryMetadata = metadata.category || metadata.entry_type || metadata.imported_from ||
+      metadata.original_title || (metadata.payload_json && metadata.payload_json !== '{}') ||
+      metadata.source_entry_json || (metadata.status && metadata.status !== 'personnel') ||
+      (metadata.audit_status && metadata.audit_status !== 'Non audité');
+    const customFieldMetadata = filled.some(field => field.notes || field.research_status ||
+      (field.source_refs_json && field.source_refs_json !== '[]'));
     if (!Number.isSafeInteger(candidate.id) || candidate.id < 2 ** 52 || !isPersonalUuid(candidate.uuid) ||
         typeof candidate.title !== 'string' || !candidate.title.trim() || candidate.title.trim() !== candidate.title ||
         local.selectValue('SELECT 1 FROM entries WHERE id=?', [candidate.id]) ||
-        filled.some(field => typeof field.content !== 'string') || badSource) {
+        filled.some(field => typeof field.content !== 'string') || badSource || customEntryMetadata || customFieldMetadata) {
       blocked++;
       continue;
     }
@@ -38,7 +45,7 @@ export function planPersonalAdditions(local, incoming, dictionary, localTables, 
     for (const row of relationRows) {
       let target = String(row.targetId);
       if (!getDictionary(row.targetDictionary) || !/^[1-9]\d{0,15}$/.test(target) ||
-          !Number.isSafeInteger(Number(target)) || !row.relation_type || row.sourceTable) {
+          !Number.isSafeInteger(Number(target)) || !row.relation_type || row.sourceTable !== 'climat_personal_relations') {
         ambiguousRelation = true;
         break;
       }
