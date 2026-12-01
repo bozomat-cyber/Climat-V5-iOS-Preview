@@ -1305,6 +1305,57 @@ async function clearMergeBackup() {
 
 let temporaryMergeBackup;
 
+const compareZipButton = el('button', 'pocket-secondary', 'Comparer une sauvegarde ZIP');
+compareZipButton.type = 'button';
+$('#restore-backup').after(compareZipButton);
+compareZipButton.addEventListener('click', () => {
+  if (comparisonBusy || installationBusy || exportBusy) return;
+  const input = el('input');
+  input.type = 'file';
+  input.accept = '.zip,application/zip';
+  input.hidden = true;
+  input.addEventListener('cancel', () => input.remove(), {once: true});
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (!file || comparisonBusy || installationBusy || exportBusy) return;
+    comparisonBusy = true;
+    const message = $('#comparison-message');
+    const panel = $('#comparison-result');
+    panel.hidden = true;
+    panel.replaceChildren();
+    try {
+      await clearMergeBackup();
+      statusMessage(message, 'Validation du ZIP…');
+      const results = await rpc('compareBackupZip', {file}, comparisonProgress);
+      panel.append(el('h2', '', 'Comparaison de la sauvegarde ZIP'));
+      const close = el('button', 'pocket-secondary', 'Fermer la comparaison');
+      close.type = 'button';
+      close.addEventListener('click', () => { panel.hidden = true; panel.replaceChildren(); statusMessage(message, ''); });
+      panel.append(close);
+      for (const row of results) {
+        const details = el('details', 'pocket-panel');
+        details.append(el('summary', '', labelFor(row.id)));
+        if (row.status === 'absent') details.append(el('p', '', 'Dictionnaire absent sur cet appareil.'));
+        else if (row.status === 'error') details.append(el('p', 'pocket-message error', row.message));
+        else {
+          const list = el('ul');
+          for (const [key, label] of Object.entries(comparisonLabels)) {
+            list.append(el('li', '', label + ' · ' + (row.counts[key] ?? 0)));
+          }
+          details.append(list);
+        }
+        panel.append(details);
+      }
+      panel.hidden = false;
+      statusMessage(message, 'Comparaison groupée terminée.', results.some(row => row.status === 'error'));
+    } catch (error) { statusMessage(message, error.message, true); }
+    finally { comparisonBusy = false; }
+  }, {once: true});
+  document.body.append(input);
+  input.click();
+});
+
 function renderPersonalAdditions(entries, accepted) {
   const panel = el('details', 'pocket-panel');
   panel.append(el('summary', '', 'Nouvelles fiches personnelles · ' + entries.length));

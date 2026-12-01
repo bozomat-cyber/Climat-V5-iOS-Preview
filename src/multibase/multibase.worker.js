@@ -388,15 +388,15 @@ async function hashFile(file) {
   return bytesToHex(digest.digest());
 }
 
-async function withStagedSQLite(file, label, onProgress, use, officialVersion) {
-  if (!(file instanceof Blob) || file.size < 100 || file.size > MAX_EXTERNAL_SQLITE_BYTES) {
+async function withStagedSQLite(file, label, onProgress, use, officialVersion, backupMember) {
+  if (!backupMember && (!(file instanceof Blob) || file.size < 100 || file.size > MAX_EXTERNAL_SQLITE_BYTES)) {
     throw new Error('Choisissez une SQLite de taille comprise entre 100 octets et 1 Gio.');
   }
-  const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const header = backupMember ? new Uint8Array() : new Uint8Array(await file.slice(0, 16).arrayBuffer());
   const compressed = Boolean(officialVersion && header[0] === 0x28 && header[1] === 0xb5 && header[2] === 0x2f && header[3] === 0xfd);
-  if (!compressed && new TextDecoder().decode(header) !== 'SQLite format 3\u0000') throw new Error('Signature SQLite invalide.');
-  const expectedSize = officialVersion?.sqliteBytes ?? file.size;
-  if ((!compressed && file.size !== expectedSize) ||
+  if (!backupMember && !compressed && new TextDecoder().decode(header) !== 'SQLite format 3\u0000') throw new Error('Signature SQLite invalide.');
+  const expectedSize = backupMember?.item.bytes ?? officialVersion?.sqliteBytes ?? file.size;
+  if ((!backupMember && !compressed && file.size !== expectedSize) ||
       (compressed && officialVersion.archiveBytes && file.size !== officialVersion.archiveBytes)) {
     throw new Error('La taille de la référence ne correspond pas à la distribution locale d’origine.');
   }
@@ -416,11 +416,11 @@ async function withStagedSQLite(file, label, onProgress, use, officialVersion) {
       onProgress(label, offset, expectedSize);
       return bytes;
     };
-    if (compressed) {
+    if (compressed || backupMember) {
       const stream = new TransformStream();
-      const writer = stream.writable.getWriter();
+      const writer = compressed ? stream.writable.getWriter() : null;
       const reader = stream.readable.getReader();
-      const decoder = pumpZstdFile(file, { onOutputChunk: chunk => writer.write(chunk.slice()) })
+      const decoder = backupMember ? backupMember.bundle.extract(backupMember.item, stream.writable) : pumpZstdFile(file, { onOutputChunk: chunk => writer.write(chunk.slice()) })
         .then(() => writer.close(), async error => { await writer.abort(error).catch(() => {}); throw error; });
       decoder.catch(() => {});
       try {
@@ -433,7 +433,7 @@ async function withStagedSQLite(file, label, onProgress, use, officialVersion) {
         await reader.cancel().catch(() => {});
         await decoder.catch(() => {});
         reader.releaseLock();
-        writer.releaseLock();
+        writer?.releaseLock();
       }
     } else await pool.importDb(path, async () => {
       if (offset >= file.size) return undefined;
@@ -441,6 +441,7 @@ async function withStagedSQLite(file, label, onProgress, use, officialVersion) {
     });
     if (offset !== expectedSize) throw new Error('Lecture SQLite interrompue.');
     const hash = bytesToHex(digest.digest());
+    if (backupMember && hash !== backupMember.item.sha256) throw new Error('SHA-256 du membre ZIP incorrecte.');
     if (officialVersion && hash !== officialVersion.sqliteSha256) throw new Error('SHA-256 de la référence officielle incorrecte.');
     incoming = new pool.OpfsSAHPoolDb(path, 'r');
     incoming.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
@@ -463,6 +464,34 @@ async function compareSQLite(dictionaryId, file, onProgress) {
       return previewDictionaryDiff(local, incoming, dictionary, (done, total) => onProgress('Comparaison', done, total));
     } finally { local.exec('ROLLBACK'); }
   });
+}
+
+async function compareBackupZip(file, onProgress) {
+  activeMerge = null;
+  const bundle = await openPersonalBackup(file);
+  const results = [];
+  try {
+    for (const item of bundle.dictionaries) {
+      try {
+        if (!await readInstallRecord(item.id)) {
+          results.push({id: item.id, status: 'absent'});
+          continue;
+        }
+        const {db: local, dictionary} = await openDictionary(item.id);
+        const progress = (label, done, total) => onProgress(dictionary.label + ' · ' + label, done, total);
+        const report = await withStagedSQLite(null, 'Lecture du ZIP', progress, incoming => {
+          local.exec('BEGIN');
+          try {
+            return previewDictionaryDiff(local, incoming, dictionary, (done, total) => progress('Comparaison', done, total));
+          } finally { local.exec('ROLLBACK'); }
+        }, null, {bundle, item});
+        results.push({id: item.id, status: 'compared', counts: report.counts});
+      } catch (error) {
+        results.push({id: item.id, status: 'error', message: error.message});
+      }
+    }
+    return results;
+  } finally { await bundle.close(); }
 }
 
 function revision(db) {
@@ -635,6 +664,7 @@ async function execute(type, payload = {}, onProgress) {
     return db.selectObjects('SELECT merged_at, incoming_sha256, backup_sha256, origin_sha256, stats FROM climat_merge_history ORDER BY id DESC LIMIT 50');
   }
   if (type === 'cancelTextMerge') { activeMerge = null; return; }
+  if (type === 'compareBackupZip') return compareBackupZip(payload.file, onProgress);
   if (type === 'compareSQLite') return compareSQLite(payload.dictionaryId, payload.file, onProgress);
   if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
   if (type === 'releaseStagingCopy') return releaseStagingCopy(payload.dictionaryId);
