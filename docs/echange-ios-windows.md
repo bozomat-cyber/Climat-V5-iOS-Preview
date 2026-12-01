@@ -55,3 +55,7 @@ La fusion doit reprendre les nouveautés compatibles, conserver les modification
 Les marqueurs explicites de mise à la corbeille ou de restauration sont proposés individuellement lorsque l’identité est vérifiable. Les cases sont décochées par défaut. La restauration rend visible le contenu local conservé dans la corbeille. La purge définitive reste distincte.
 
 Les textes compatibles passent en arbitrage si leurs sources ou relations diffèrent entre les versions. Un arbitrage textuel préserve les associations locales.
+
+## Comparaison groupée d’une sauvegarde ZIP
+
+Dans **Gestion des dictionnaires**, choisir **Comparer une sauvegarde ZIP** et ouvrir une sauvegarde CliMat. Le manifeste, l’empreinte et l’intégrité SQLite des membres comparés sont vérifiés. Les bases installées sont comparées successivement. Le bilan signale les dictionnaires absents et les erreurs par dictionnaire. Cette commande laisse les bases installées en lecture seule pendant la comparaison. L’application des changements se fait encore depuis la fusion individuelle.
