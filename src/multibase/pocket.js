@@ -1760,7 +1760,7 @@ async function init() {
   refreshButton.type = 'button';
   refreshButton.addEventListener('click', () => void reloadNewVersion(refreshButton));
   $('#storage-estimate').before(refreshButton);
-  $('#version-label').textContent = 'CliMat V5 iOS · multibase 1.0 · ' + __CLIMAT_BUILD_COMMIT__;
+  $('#version-label').textContent = 'CliMat V5 iOS · 5.0.0-preview.3 · ' + __CLIMAT_BUILD_COMMIT__;
   $('#offline-label').textContent = navigator.onLine ? 'En ligne' : 'Hors ligne';
   window.addEventListener('online', () => { $('#offline-label').textContent = 'En ligne'; });
   window.addEventListener('offline', () => { $('#offline-label').textContent = 'Hors ligne'; });

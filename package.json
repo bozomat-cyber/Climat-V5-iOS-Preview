@@ -1,6 +1,6 @@
 {
   "name": "climat-v5-pwa",
-  "version": "5.0.0-preview.2",
+  "version": "5.0.0-preview.3",
   "private": true,
   "type": "module",
   "scripts": {
