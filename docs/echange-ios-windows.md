@@ -50,6 +50,8 @@ La fusion doit reprendre les nouveautés compatibles, conserver les modification
 4. Préparer puis enregistrer la sauvegarde SQLite dans Fichiers. Resélectionner ce fichier avant de confirmer l’application des choix. La révision locale et l’empreinte de la sauvegarde sont contrôlées avant la transaction.
 5. Le résultat peut être téléchargé en JSON. Les 50 dernières opérations sont consultables depuis l’historique du dictionnaire. Les exports individuels de ce format se restaurent dans un emplacement libre avec **Restaurer une SQLite**.
 
-**Ajout uniquement** applique les fiches personnelles cochées en conservant leurs identifiants locaux, UUID, rubriques en texte, sources et relations compatibles. Une collision ou un lien vers une identité personnelle qui ne peut être résolue reste à examiner. Les fiches documentaires nouvelles sans UUID, les suppressions et les changements de sources, de relations ou de métadonnées des fiches existantes figurent dans l’aperçu. Leur fusion spécialisée reste à intégrer.
+**Ajout uniquement** applique les fiches personnelles cochées en conservant leurs identifiants locaux, UUID, rubriques en texte, sources et relations compatibles. Une collision ou un lien vers une identité personnelle qui ne peut être résolue reste à examiner. Les fiches documentaires nouvelles sans UUID, les changements de sources, de relations ou de métadonnées des fiches existantes figurent dans l’aperçu. Leur fusion spécialisée reste à intégrer.
+
+Les marqueurs explicites de mise à la corbeille ou de restauration sont proposés individuellement lorsque l’identité est vérifiable. Les cases sont décochées par défaut. La restauration rend visible le contenu local conservé dans la corbeille. La purge définitive reste distincte.
 
 Les textes compatibles passent en arbitrage si leurs sources ou relations diffèrent entre les versions. Un arbitrage textuel préserve les associations locales.

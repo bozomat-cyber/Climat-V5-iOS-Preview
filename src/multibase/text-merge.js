@@ -1,7 +1,7 @@
 import { planPersonalAdditions } from './personal-additions.js';
 import { compareComponent } from './comparison.js';
 import { dictionaryEntries } from './dictionary-diff.js';
-import { createPersonalEntry, editEntryTitle, editFieldValue, getDictionarySources, getEntryFields, getOutgoingRelations, validateDictionaryDatabase } from './sqlite-adapters.js';
+import { createPersonalEntry, editEntryTitle, editFieldValue, getDictionarySources, getEntryFields, getOutgoingRelations, setEntryTrashState, validateDictionaryDatabase } from './sqlite-adapters.js';
 
 export function writeExchangeOrigin(db, dictionaryId, sha256) {
   db.exec('DROP TABLE IF EXISTS climat_exchange_origin');
@@ -39,6 +39,7 @@ export function planTextMerge(local, incoming, reference, dictionary, progress =
   const labels = new Map(getEntryFields(local, dictionary).map(field => [String(field.field_key), field.label]));
   const json = validations[0].kind === 'pathologies';
   const actions = [];
+  const trashChanges = [];
   let preserved = 0;
   let unsupported = 0;
   let l = reference ? ours.next().value : null;
@@ -52,7 +53,13 @@ export function planTextMerge(local, incoming, reference, dictionary, progress =
     while (r && r.id < anchor.id) r = theirs.next().value;
     if (++examined % 200 === 0) progress(examined, total);
     if (l?.id !== anchor.id || r?.id !== anchor.id || l.uuid !== r.uuid ||
-        (reference && l.uuid !== anchor.uuid) || l.deleted || r.deleted) continue;
+        (reference && l.uuid !== anchor.uuid)) continue;
+    if (l.deleted || r.deleted) {
+      if ((reference || l.uuid) && l.deleted !== r.deleted && (r.deleted || r.state === 'restored')) {
+        trashChanges.push({entryId: String(l.id), title: l.title, trashed: r.deleted});
+      }
+      continue;
+    }
 
     const first = actions.length;
     const add = (field, localValue, incomingValue, baseline) => {
@@ -101,10 +108,10 @@ export function planTextMerge(local, incoming, reference, dictionary, progress =
   progress(examined, total);
   const {additions, blocked} = planPersonalAdditions(local, incoming, dictionary,
     new Set(validations[0].tables), new Set(validations[1].tables));
-  return { actions, preserved, unsupported, verifiedReference: Boolean(reference), additions, blocked };
+  return { actions, preserved, unsupported, verifiedReference: Boolean(reference), additions, blocked, trashChanges };
 }
 
-export function resolveTextMerge(plan, selections, acceptCompatible, { additions = [], additionsOnly = false } = {}) {
+export function resolveTextMerge(plan, selections, acceptCompatible, { additions = [], additionsOnly = false, trashEntries = [] } = {}) {
   const choices = new Map(selections.map(({id, choice, value}) => [id, { choice, value }]));
   const writes = [];
   let deferred = additionsOnly ? plan.actions.length : 0;
@@ -120,7 +127,9 @@ export function resolveTextMerge(plan, selections, acceptCompatible, { additions
   }
   const accepted = new Set(additions);
   const creations = plan.additions.filter(entry => accepted.has(entry.uuid));
-  return { writes, deferred, kept, creations, refused: plan.additions.length - creations.length,
+  const acceptedTrash = new Set(additionsOnly ? [] : trashEntries);
+  const trashChanges = plan.trashChanges.filter(entry => acceptedTrash.has(entry.entryId));
+  return { writes, deferred, kept, creations, trashChanges, refused: plan.additions.length - creations.length,
     blocked: plan.blocked, mode: additionsOnly ? 'additions-only' : 'text-and-personal-entries' };
 }
 
@@ -138,11 +147,16 @@ export function applyTextMerge(db, dictionary, selection, audit, checkRevision =
         identity: {id: entry.id, uuid: entry.uuid}, inTransaction: true
       });
     }
+    for (const change of selection.trashChanges ?? []) {
+      setEntryTrashState(db, dictionary, change.entryId, change.trashed, { inTransaction: true });
+    }
     const result = {
       fields: selection.writes.filter(patch => patch.field !== null).length,
       titles: selection.writes.filter(patch => patch.field === null).length,
       deferred: selection.deferred,
       created: selection.creations?.length ?? 0,
+      trashed: (selection.trashChanges ?? []).filter(change => change.trashed).length,
+      restored: (selection.trashChanges ?? []).filter(change => !change.trashed).length,
       sourcesAdded: (selection.creations ?? []).reduce((count, entry) => count + entry.sources.length, 0),
       relationsAdded: (selection.creations ?? []).reduce((count, entry) => count + entry.relations.length, 0),
       mode: selection.mode ?? 'text-and-personal-entries',

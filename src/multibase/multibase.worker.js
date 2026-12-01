@@ -519,14 +519,14 @@ async function backupTextMerge(token, onProgress) {
   return snapshot;
 }
 
-async function commitTextMerge({token, selections, acceptCompatible, backup, additions, additionsOnly}, onProgress) {
+async function commitTextMerge({token, selections, acceptCompatible, backup, additions, additionsOnly, trashEntries}, onProgress) {
   const session = checkMerge(token);
   if (!(backup instanceof Blob) || backup.size !== session.backup?.bytes) {
     throw new Error('Sélectionnez le fichier de sauvegarde préparé pour cette fusion.');
   }
   onProgress('Vérification de la sauvegarde', 0, 0);
   if (await hashFile(backup) !== session.backup.sha256) throw new Error('La sauvegarde sélectionnée a une empreinte différente.');
-  const selection = resolveTextMerge(session.plan, selections, acceptCompatible, { additions, additionsOnly });
+  const selection = resolveTextMerge(session.plan, selections, acceptCompatible, { additions, additionsOnly, trashEntries });
   const stats = applyTextMerge(session.db, session.dictionary, selection,
     { incomingSha256: session.incomingSha256, backupSha256: session.backup.sha256, originSha256: session.originSha256 }, () => checkMerge(token));
   activeValidation.entryCount += stats.created;

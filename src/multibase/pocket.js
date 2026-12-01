@@ -803,7 +803,8 @@ function renderMergeHistory(dictionaryId) {
           el('p', 'merge-value', 'SHA-256 sauvegarde · ' + row.backup_sha256),
           el('p', 'merge-value', 'SHA-256 import · ' + row.incoming_sha256),
           el('p', 'merge-value', 'SHA-256 référence · ' + (row.origin_sha256 || 'indisponible')),
-          el('p', '', stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'));
+          el('p', '', stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'),
+        el('p', '', stats.trashed + ' fiche(s) mise(s) à la corbeille · ' + stats.restored + ' fiche(s) restaurée(s).'));
         body.append(item);
       }
     } catch (error) { body.textContent = error.message; }
@@ -1354,6 +1355,7 @@ function renderPersonalAdditions(entries, accepted) {
 function renderTextMerge(panel, dictionaryId, plan) {
   const selections = new Map();
   const accepted = new Set(plan.additions.map(entry => entry.uuid));
+  const trashEntries = new Set();
   const result = el('section', 'pocket-panel');
   const compatible = plan.actions.filter(action => action.kind === 'automatic');
   const conflicts = plan.actions.filter(action => action.kind === 'conflict');
@@ -1363,7 +1365,7 @@ function renderTextMerge(panel, dictionaryId, plan) {
     el('p', '', plan.additions.length + ' nouvelle(s) fiche(s) personnelle(s) compatible(s) · ' +
       plan.blocked + ' fiche(s) personnelle(s) à vérifier dans l’aperçu.'));
   panel.append(result);
-  if (!plan.actions.length && !plan.additions.length) return;
+  if (!plan.actions.length && !plan.additions.length && !plan.trashChanges.length) return;
   const additionsOnly = el('input');
   additionsOnly.type = 'checkbox';
   if (plan.additions.length) {
@@ -1384,6 +1386,26 @@ function renderTextMerge(panel, dictionaryId, plan) {
     if (!actions.length) continue;
     const details = el('details', 'pocket-panel');
     details.append(el('summary', '', label), mergeActionList(actions, selections, plan.verifiedReference));
+    textControls.append(details);
+  }
+  if (plan.trashChanges.length) {
+    const details = el('details', 'pocket-panel');
+    details.append(el('summary', '', 'Corbeille · ' + plan.trashChanges.length + ' changement(s) proposé(s)'));
+    for (const entry of plan.trashChanges) {
+      const row = el('div');
+      const label = el('label');
+      const checkbox = el('input');
+      checkbox.type = 'checkbox';
+      label.append(checkbox, document.createTextNode(
+        (entry.trashed ? ' Placer dans la corbeille · ' : ' Restaurer le contenu local · ') + entry.title + ' (' + entry.entryId + ')'
+      ));
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) trashEntries.add(entry.entryId);
+        else trashEntries.delete(entry.entryId);
+      });
+      row.append(label);
+      details.append(row);
+    }
     textControls.append(details);
   }
   const controls = el('div', 'entry-actions');
@@ -1414,7 +1436,7 @@ function renderTextMerge(panel, dictionaryId, plan) {
       if (!confirm('Appliquer les choix de fusion au dictionnaire ' + labelFor(dictionaryId) + ' ?')) return;
       const stats = await rpc('commitTextMerge', {
         token: plan.token, backup, selections: [...selections.values()], acceptCompatible: accept.checked,
-        additions: [...accepted], additionsOnly: additionsOnly.checked
+        additions: [...accepted], additionsOnly: additionsOnly.checked, trashEntries: [...trashEntries]
       }, comparisonProgress);
       let warning = '';
       try { await markDictionaryModified(dictionaryId); }
@@ -1422,7 +1444,8 @@ function renderTextMerge(panel, dictionaryId, plan) {
       await clearMergeBackup();
       result.replaceChildren(el('h2', '', 'Fusion enregistrée'),
         el('p', '', stats.created + ' fiche(s) ajoutée(s) · ' + stats.titles + ' intitulé(s) · ' + stats.fields + ' rubrique(s) · ' +
-          stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'));
+          stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'),
+        el('p', '', stats.trashed + ' fiche(s) mise(s) à la corbeille · ' + stats.restored + ' fiche(s) restaurée(s).'));
       const report = el('button', 'pocket-secondary', 'Exporter le rapport');
       report.type = 'button';
       report.addEventListener('click', () => {

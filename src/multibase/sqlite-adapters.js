@@ -94,9 +94,9 @@ export function listTrashedEntries(db, dictionary) {
   );
 }
 
-export function setEntryTrashState(db, dictionary, entryId, trashed) {
+export function setEntryTrashState(db, dictionary, entryId, trashed, { inTransaction = false } = {}) {
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
-  db.transaction(() => {
+  writeEdit(db, inTransaction, () => {
     if (!db.selectValue('SELECT 1 FROM entries WHERE id=? AND dictionary_code=?', [entryId, code])) {
       throw new Error('Fiche introuvable.');
     }

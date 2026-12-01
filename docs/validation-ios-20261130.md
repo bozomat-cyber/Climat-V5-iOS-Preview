@@ -34,3 +34,8 @@ Le scénario navigateur sur Résolutions a installé l’archive officielle, rou
 [Contrôles de fusion et réouverture SQLite](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46583280240)
 
 Le chemin SAHPOOL est maintenant privilégié lors d’une nouvelle installation, avec validation avant publication de la base locale. Les installations antérieures restent ouvertes selon le stockage enregistré. La restauration individuelle, l’arbitrage sans référence et les ajouts personnels exigent aussi les essais sur iPhone physique.
+
+
+Le scénario de fusion a ensuite vérifié dans les deux navigateurs l’ajout d’une fiche personnelle avec sa source et sa relation. Le parcours séparé avec les neuf dictionnaires a validé sur Chromium l’installation, l’export hors ligne et la restauration dans un profil vierge. WebKit Linux a validé l’installation et l’export individuel hors ligne de Résolutions.
+
+[Ajout personnel et fusion en navigateur](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46584089682) · [Parcours à neuf dictionnaires](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46583921758)

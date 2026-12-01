@@ -124,3 +124,24 @@ test('ajout uniquement conserve l’UUID, les rubriques, la source et la relatio
     assert.equal(planTextMerge(ours, incoming, base, dictionary).additions.length, 0);
   } finally { [ours, incoming, base].forEach(db => db.close()); }
 });
+
+test('une suppression importée exige une sélection et conserve le contenu dans la corbeille', async () => {
+  const { getDictionaryEntry, isEntryTrashed, setEntryTrashState } = await import('../src/multibase/sqlite-adapters.js');
+  const [ours, incoming, base] = [openFixture(), openFixture(), openFixture()];
+  try {
+    ours.exec("UPDATE field_values SET content='Édition personnelle' WHERE field_key='first'");
+    setEntryTrashState(incoming, dictionary, '1', true);
+    const plan = planTextMerge(ours, incoming, base, dictionary);
+    assert.deepEqual(plan.trashChanges.map(({entryId, trashed}) => [entryId, trashed]), [['1',true]]);
+    assert.equal(resolveTextMerge(plan, [], true).trashChanges.length, 0);
+    const result = applyTextMerge(ours, dictionary, resolveTextMerge(plan, [], true, {trashEntries:['1']}), audit);
+    assert.equal(result.trashed, 1);
+    assert.equal(isEntryTrashed(ours, '1'), true);
+    assert.equal(planTextMerge(ours, base, base, dictionary).trashChanges.length, 0);
+    setEntryTrashState(incoming, dictionary, '1', false);
+    const restored = planTextMerge(ours, incoming, base, dictionary);
+    assert.equal(applyTextMerge(ours, dictionary, resolveTextMerge(restored, [], true, {trashEntries:['1']}), audit).restored, 1);
+    assert.equal(getDictionaryEntry(ours, dictionary, '1').fields[0].content, 'Édition personnelle');
+    assert.equal(ours.selectValue('SELECT note FROM entry_links'), 'Justification');
+  } finally { [ours, incoming, base].forEach(db => db.close()); }
+});
