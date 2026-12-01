@@ -1,3 +1,5 @@
+import { pumpZstdFile } from '../zstd-file-pump.js';
+import { applyTextMerge, planTextMerge, readExchangeOrigin, resolveTextMerge, writeExchangeOrigin } from './text-merge.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
@@ -109,7 +111,7 @@ async function closeActive() {
   activeDb = null; activeId = null; activeFile = null;
 }
 
-async function openDictionary(dictionaryId) {
+async function openDictionary(dictionaryId, { preferPool = false } = {}) {
   const dictionary = dictionaryFor(dictionaryId);
   const fileName = fileNameFor(dictionaryId);
   if (activeId === dictionaryId && activeDb?.isOpen()) return { db: activeDb, dictionary, fileName, validation: activeValidation, bytes: activeBytes };
@@ -139,7 +141,7 @@ async function openDictionary(dictionaryId) {
     const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
     if (header !== 'SQLite format 3\u0000') throw new Error('L’en-tête du fichier ne correspond pas à SQLite.');
     bytes = file.size;
-    if (supportsNative) {
+    if (supportsNative && !(preferPool && supportsPool && !record)) {
       db = new sqlite3.oo1.OpfsDb('/' + fileName, 'w');
     } else {
       if (!supportsPool) throw new Error('SAHPOOL indisponible.');
@@ -344,6 +346,8 @@ async function exportSnapshot(dictionaryId, onProgress) {
       snapshot = new pool.OpfsSAHPoolDb('/snapshot.sqlite', 'c');
     }
     backupDatabase(sqlite3, db, snapshot, (done, total) => onProgress('Copie SQLite', done, total), { inMemory });
+    writeExchangeOrigin(snapshot, dictionaryId, record.sqliteSha256);
+    verifySnapshot(snapshot);
     onProgress('Ouverture du fichier de sauvegarde', 0, 0);
     target = await (await root.getFileHandle(fileName, {create: true})).createSyncAccessHandle();
     const digest = sha256.create();
@@ -373,42 +377,159 @@ async function exportSnapshot(dictionaryId, onProgress) {
   }
 }
 
-async function compareSQLite(dictionaryId, file, onProgress) {
-  const maxBytes = 1024 ** 3;
-  if (!(file instanceof Blob) || file.size < 100 || file.size > maxBytes) {
+const MAX_EXTERNAL_SQLITE_BYTES = 1024 ** 3;
+let activeMerge;
+
+async function hashFile(file) {
+  const digest = sha256.create();
+  for (let offset = 0; offset < file.size; offset += 1024 * 1024) {
+    digest.update(new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer()));
+  }
+  return bytesToHex(digest.digest());
+}
+
+async function withStagedSQLite(file, label, onProgress, use, officialVersion) {
+  if (!(file instanceof Blob) || file.size < 100 || file.size > MAX_EXTERNAL_SQLITE_BYTES) {
     throw new Error('Choisissez une SQLite de taille comprise entre 100 octets et 1 Gio.');
   }
-  const header = new TextDecoder().decode(await file.slice(0, 16).arrayBuffer());
-  if (header !== 'SQLite format 3\u0000') throw new Error('Signature SQLite invalide.');
-  const installed = await readInstallRecord(dictionaryId);
-  if (!installed) throw new Error('Installez le dictionnaire avant de comparer.');
-  const { db: local, dictionary } = await openDictionary(dictionaryId);
+  const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const compressed = Boolean(officialVersion && header[0] === 0x28 && header[1] === 0xb5 && header[2] === 0x2f && header[3] === 0xfd);
+  if (!compressed && new TextDecoder().decode(header) !== 'SQLite format 3\u0000') throw new Error('Signature SQLite invalide.');
+  const expectedSize = officialVersion?.sqliteBytes ?? file.size;
+  if ((!compressed && file.size !== expectedSize) ||
+      (compressed && officialVersion.archiveBytes && file.size !== officialVersion.archiveBytes)) {
+    throw new Error('La taille de la référence ne correspond pas à la distribution locale d’origine.');
+  }
+  const free = await navigator.storage?.estimate?.();
+  if (free?.quota && expectedSize > free.quota - free.usage) throw new Error('Espace insuffisant pour examiner le fichier.');
   const key = 'climat-compare-' + crypto.randomUUID();
   const pool = await sqlite3.installOpfsSAHPoolVfs({name: key, directory: '.' + key, initialCapacity: 2});
   const path = '/comparison.sqlite';
   let incoming;
   try {
     let offset = 0;
-    await pool.importDb(path, async () => {
-      if (offset >= file.size) return undefined;
-      const bytes = new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer());
+    const digest = sha256.create();
+    const consume = bytes => {
       offset += bytes.length;
-      onProgress('Lecture du fichier', offset, file.size);
+      if (offset > expectedSize) throw new Error('Taille décompressée supérieure à celle de la référence.');
+      digest.update(bytes);
+      onProgress(label, offset, expectedSize);
       return bytes;
+    };
+    if (compressed) {
+      const stream = new TransformStream();
+      const writer = stream.writable.getWriter();
+      const reader = stream.readable.getReader();
+      const decoder = pumpZstdFile(file, { onOutputChunk: chunk => writer.write(chunk.slice()) })
+        .then(() => writer.close(), async error => { await writer.abort(error).catch(() => {}); throw error; });
+      decoder.catch(() => {});
+      try {
+        await pool.importDb(path, async () => {
+          const {done, value} = await reader.read();
+          return done ? undefined : consume(value);
+        });
+        await decoder;
+      } finally {
+        await reader.cancel().catch(() => {});
+        await decoder.catch(() => {});
+        reader.releaseLock();
+        writer.releaseLock();
+      }
+    } else await pool.importDb(path, async () => {
+      if (offset >= file.size) return undefined;
+      return consume(new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer()));
     });
-    if (offset !== file.size) throw new Error('Lecture SQLite interrompue.');
+    if (offset !== expectedSize) throw new Error('Lecture SQLite interrompue.');
+    const hash = bytesToHex(digest.digest());
+    if (officialVersion && hash !== officialVersion.sqliteSha256) throw new Error('SHA-256 de la référence officielle incorrecte.');
     incoming = new pool.OpfsSAHPoolDb(path, 'r');
     incoming.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
     onProgress('Contrôle SQLite', 0, 0);
     verifySnapshot(incoming);
-    local.exec('BEGIN');
-    try {
-      return previewDictionaryDiff(local, incoming, dictionary, (done, total) => onProgress('Comparaison', done, total));
-    } finally { local.exec('ROLLBACK'); }
+    return await use(incoming, hash);
   } finally {
     try { incoming?.close(); }
     finally { await pool.removeVfs(); }
   }
+}
+
+async function compareSQLite(dictionaryId, file, onProgress) {
+  activeMerge = null;
+  if (!await readInstallRecord(dictionaryId)) throw new Error('Installez le dictionnaire avant de comparer.');
+  const { db: local, dictionary } = await openDictionary(dictionaryId);
+  return withStagedSQLite(file, 'Lecture du fichier', onProgress, (incoming) => {
+    local.exec('BEGIN');
+    try {
+      return previewDictionaryDiff(local, incoming, dictionary, (done, total) => onProgress('Comparaison', done, total));
+    } finally { local.exec('ROLLBACK'); }
+  });
+}
+
+function revision(db) {
+  return [db.selectValue('PRAGMA data_version'), db.selectValue('SELECT total_changes()')].join(':');
+}
+
+function checkMerge(token) {
+  const session = activeMerge;
+  if (!session || session.token !== token || session.db !== activeDb || !activeDb.isOpen() ||
+      revision(activeDb) !== session.revision) {
+    throw new Error('Le dictionnaire local a changé ou a été fermé. Relancez la comparaison.');
+  }
+  return session;
+}
+
+async function prepareTextMerge(dictionaryId, file, referenceFile, onProgress) {
+  activeMerge = null;
+  const record = await readInstallRecord(dictionaryId);
+  if (!record) throw new Error('Dictionnaire local introuvable.');
+  const dictionaryVersion = installedDistribution(dictionaryFor(dictionaryId), record.sqliteSha256);
+  if (!dictionaryVersion) throw new Error('Distribution locale d’origine inconnue.');
+  const { db: local, dictionary } = await openDictionary(dictionaryId);
+  return withStagedSQLite(referenceFile, 'Lecture de la référence officielle', onProgress, async (reference, hash) => {
+    return withStagedSQLite(file, 'Lecture de la version à fusionner', onProgress, (incoming, incomingSha256) => {
+      if (readExchangeOrigin(incoming, dictionaryId) !== hash && incomingSha256 !== hash) {
+        throw new Error('La version importée doit être un export qui indique cette distribution d’origine.');
+      }
+      local.exec('BEGIN');
+      const start = revision(local);
+      let plan;
+      try {
+        plan = planTextMerge(local, incoming, reference, dictionary,
+          (done, total) => onProgress('Analyse des intitulés et rubriques', done, total));
+      } finally { local.exec('ROLLBACK'); }
+      const token = crypto.randomUUID();
+      activeMerge = {token, db: local, dictionary, plan, revision: start, incomingSha256, originSha256: hash};
+      checkMerge(token);
+      return {token, ...plan};
+    });
+  }, dictionaryVersion);
+}
+
+async function backupTextMerge(token, onProgress) {
+  const session = checkMerge(token);
+  const snapshot = await exportSnapshot(session.dictionary.id, onProgress);
+  try { checkMerge(token); }
+  catch (error) {
+    const root = await rootDirectory();
+    await root.removeEntry(snapshot.fileName).catch(() => {});
+    throw error;
+  }
+  session.backup = {bytes: snapshot.bytes, sha256: snapshot.sha256};
+  return snapshot;
+}
+
+async function commitTextMerge({token, selections, acceptCompatible, backup}, onProgress) {
+  const session = checkMerge(token);
+  if (!(backup instanceof Blob) || backup.size !== session.backup?.bytes) {
+    throw new Error('Sélectionnez le fichier de sauvegarde préparé pour cette fusion.');
+  }
+  onProgress('Vérification de la sauvegarde', 0, 0);
+  if (await hashFile(backup) !== session.backup.sha256) throw new Error('La sauvegarde sélectionnée a une empreinte différente.');
+  const selection = resolveTextMerge(session.plan, selections, acceptCompatible);
+  const stats = applyTextMerge(session.db, session.dictionary, selection,
+    { incomingSha256: session.incomingSha256, backupSha256: session.backup.sha256, originSha256: session.originSha256 }, () => checkMerge(token));
+  activeMerge = null;
+  return { ...stats, preserved: session.plan.preserved, unsupported: session.plan.unsupported, backupSha256: session.backup.sha256 };
 }
 
 async function restoreBackupMember(bundle, item, onProgress) {
@@ -428,7 +549,7 @@ async function restoreBackupMember(bundle, item, onProgress) {
   const importKey = crypto.randomUUID();
   const record = {
     id: item.id, fileName, importKey, bytes: item.bytes, sqliteSha256: item.originSha256,
-    snapshotSha256: item.sha256, storage: 'pool', modified: true, installedAt: new Date().toISOString()
+    storage: 'pool', modified: true, installedAt: new Date().toISOString()
   };
   const path = logicalName(item.id, record, dictionary);
   const pool = await dictionaryPool(item.id);
@@ -451,13 +572,22 @@ async function restoreBackupMember(bundle, item, onProgress) {
       return value;
     });
     await extraction;
-    if (count !== item.bytes || bytesToHex(digest.digest()) !== item.sha256) throw new Error('SHA-256 de sauvegarde incorrecte.');
+    record.snapshotSha256 = bytesToHex(digest.digest());
+    if (count !== item.bytes || (item.sha256 && record.snapshotSha256 !== item.sha256)) {
+      throw new Error('SHA-256 ou taille de sauvegarde incorrecte.');
+    }
     const db = new pool.OpfsSAHPoolDb(path, 'r');
     try {
       db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;');
       if (db.selectValue("SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'")) {
         throw new Error('Cette sauvegarde contient des déclencheurs SQLite incompatibles.');
       }
+      const declaredOrigin = readExchangeOrigin(db, item.id);
+      if (item.originSha256 && declaredOrigin && item.originSha256 !== declaredOrigin) {
+        throw new Error('La filiation SQLite diffère de celle du ZIP.');
+      }
+      record.sqliteSha256 = item.originSha256 ?? declaredOrigin;
+      if (!installedDistribution(dictionary, record.sqliteSha256)) throw new Error('Distribution d’origine absente ou inconnue.');
       validateDictionaryDatabase(db, dictionary);
       verifySnapshot(db);
     } finally { db.close(); }
@@ -488,6 +618,21 @@ async function restorePersonalBackup(file, onProgress) {
 
 async function execute(type, payload = {}, onProgress) {
   if (type === 'restorePersonalBackup') return restorePersonalBackup(payload.file, onProgress);
+  if (type === 'restoreIndividualBackup') {
+    const file = payload.file;
+    if (!(file instanceof Blob) || file.size < 100 || file.size > MAX_EXTERNAL_SQLITE_BYTES) throw new Error('Taille de sauvegarde incompatible.');
+    return restoreBackupMember({extract: (_item, destination) => file.stream().pipeTo(destination)},
+      {id: payload.dictionaryId, bytes: file.size}, onProgress);
+  }
+  if (type === 'prepareTextMerge') return prepareTextMerge(payload.dictionaryId, payload.file, payload.reference, onProgress);
+  if (type === 'backupTextMerge') return backupTextMerge(payload.token, onProgress);
+  if (type === 'commitTextMerge') return commitTextMerge(payload, onProgress);
+  if (type === 'mergeHistory') {
+    const {db} = await openDictionary(payload.dictionaryId);
+    if (!db.selectValue("SELECT 1 FROM sqlite_schema WHERE name='climat_merge_history' AND type='table'")) return [];
+    return db.selectObjects('SELECT merged_at, incoming_sha256, backup_sha256, origin_sha256, stats FROM climat_merge_history ORDER BY id DESC LIMIT 50');
+  }
+  if (type === 'cancelTextMerge') { activeMerge = null; return; }
   if (type === 'compareSQLite') return compareSQLite(payload.dictionaryId, payload.file, onProgress);
   if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
   if (type === 'releaseStagingCopy') return releaseStagingCopy(payload.dictionaryId);
@@ -503,7 +648,7 @@ async function execute(type, payload = {}, onProgress) {
   }
   if (type === 'listInstalled') return listInstalled();
   if (type === 'open' || type === 'verifyInstall') {
-    const opened = await openDictionary(payload.dictionaryId);
+    const opened = await openDictionary(payload.dictionaryId, { preferPool: type === 'verifyInstall' });
     if (type === 'verifyInstall' && opened.db.selectValue('PRAGMA quick_check') !== 'ok') {
       await closeActive();
       throw new Error('Le contrôle d’intégrité SQLite a échoué.');

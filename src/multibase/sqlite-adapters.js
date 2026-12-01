@@ -305,13 +305,18 @@ export function createPersonalEntry(db, dictionary, title, values = {}, sources 
   return { id: id(entryId), uuid, title: next };
 }
 
-export function editEntryTitle(db, dictionary, entryId, title) {
+function writeEdit(db, inTransaction, edit) {
+  if (inTransaction) edit();
+  else db.transaction(edit);
+}
+
+export function editEntryTitle(db, dictionary, entryId, title, { inTransaction = false } = {}) {
   const next = String(title ?? '').trim();
   if (!next) throw new Error('L’intitulé ne peut pas être vide.');
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const current = db.selectObject('SELECT title FROM entries WHERE id=? AND dictionary_code=?', [entryId, code]);
   if (!current) throw new Error('Fiche introuvable dans le dictionnaire concerné.');
-  db.transaction(() => {
+  writeEdit(db, inTransaction, () => {
     if (tableColumns(db, 'entries').has('normalized_title')) {
       const personal = inspectTables(db).has('climat_personal_entries') &&
         db.selectValue('SELECT uuid FROM climat_personal_entries WHERE entry_id=?', [entryId]);
@@ -326,7 +331,7 @@ export function editEntryTitle(db, dictionary, entryId, title) {
   return { saved: true, entryId: id(entryId), title: next };
 }
 
-export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
+export function editFieldValue(db, dictionary, entryId, fieldKey, value, { inTransaction = false } = {}) {
   const field = String(fieldKey);
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
   const raw = String(value ?? '');
@@ -335,10 +340,10 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
     const definition = db.selectObject('SELECT field_id FROM field_definitions WHERE field_id=?', [field]);
     if (!definition) throw new Error('Rubrique introuvable.');
     current = db.selectObject('SELECT content_json FROM field_values WHERE entry_id=? AND field_id=?', [entryId, field]);
-    const exists = current !== null;
+    const exists = current != null;
     const oldValue = exists ? decodeJson(current.content_json) : undefined;
     const encoded = JSON.stringify(raw);
-    db.transaction(() => {
+    writeEdit(db, inTransaction, () => {
       if (exists) runPrepared(db, 'UPDATE field_values SET content_json=? WHERE entry_id=? AND field_id=?', [encoded, entryId, field]);
       else insertField(db, dictionary, entryId, field, raw);
       recordUserEdit(db, dictionary, entryId, field, oldValue, raw);
@@ -350,9 +355,9 @@ export function editFieldValue(db, dictionary, entryId, fieldKey, value) {
     : db.selectObject('SELECT field_key FROM field_definitions WHERE dictionary_code=? AND field_key=?', [code, field]);
   if (!existsField) throw new Error('Rubrique introuvable dans le dictionnaire concerné.');
   current = db.selectObject('SELECT content FROM field_values WHERE entry_id=? AND field_key=?', [entryId, field]);
-  const exists = current !== null;
+  const exists = current != null;
   const oldValue = exists ? current.content : undefined;
-  db.transaction(() => {
+  writeEdit(db, inTransaction, () => {
     if (exists) runPrepared(db, 'UPDATE field_values SET content=? WHERE entry_id=? AND field_key=?', [raw, entryId, field]);
     else insertField(db, dictionary, entryId, field, raw);
     recordUserEdit(db, dictionary, entryId, field, oldValue, raw);

@@ -41,3 +41,13 @@ La comparaison d’une rubrique s’appuie sur des empreintes de valeurs typées
 Les sources s’identifient par une description structurée complète et leurs associations aux rubriques. Les relations utilisent les identités qualifiées de la source et de la cible, et le type. Les deux ensembles nécessitent un suivi des suppressions volontaires. Après une fusion, la transaction de chaque dictionnaire doit pouvoir être relue dans un historique compact, et le journal groupé doit conserver la progression entre transactions indépendantes.
 
 La fusion doit reprendre les nouveautés compatibles, conserver les modifications locales et soumettre les conflits et suppressions à arbitrage. La restauration remplace les données par une sauvegarde validée, après une nouvelle sauvegarde de la base active et confirmation explicite. La validation sur le logiciel Windows métier reste à réaliser après implémentation du contrat.
+
+## Fusion de textes avec la référence officielle
+
+1. Sur la ligne du dictionnaire installé, ouvrir **Comparer une SQLite** et choisir l’export individuel à analyser.
+2. Choisir **Préparer une fusion avec la référence officielle**, puis sélectionner la distribution d’origine `.sqlite.zst` ou `.sqlite`. Le moteur vérifie l’empreinte SHA‑256 de la SQLite officielle. L’export importé identifie son origine dans `climat_exchange_origin(dictionary_id, sha256)`. Une SQLite officielle strictement identique à la référence est acceptée également. Les exports plus anciens sans origine déclarée restent comparables en lecture seule.
+3. Vérifier les intitulés et rubriques des fiches présentes dans les trois versions. Les textes modifiés des deux côtés, les valeurs locales explicitement vides et les vides importés demandent un choix. Le contenu local demeure si la décision est reportée.
+4. Préparer puis enregistrer la sauvegarde SQLite dans Fichiers. Resélectionner ce fichier avant de confirmer l’application des choix. La révision locale et l’empreinte de la sauvegarde sont contrôlées avant la transaction.
+5. Le résultat peut être téléchargé en JSON. Les 50 dernières opérations sont consultables depuis l’historique du dictionnaire. Les exports individuels de ce format se restaurent dans un emplacement libre avec **Restaurer une SQLite**.
+
+Cette commande traite les intitulés et rubriques textuelles. L’aperçu général continue de signaler les nouvelles fiches, les suppressions, les différences de sources, de relations et de métadonnées. Leur fusion spécialisée reste à intégrer.

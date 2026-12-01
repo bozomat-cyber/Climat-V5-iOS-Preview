@@ -22,7 +22,7 @@ function isEmptyField(row, kind) {
   return value == null || value === '' || (Array.isArray(value) && value.length === 0);
 }
 
-function* entries(db, validation) {
+export function* dictionaryEntries(db, validation) {
   const personal = validation.tables.includes('climat_personal_entries');
   const trash = validation.tables.includes('climat_entry_trash');
   const fieldKey = validation.kind === 'pathologies' ? 'field_id' : 'field_key';
@@ -85,8 +85,8 @@ export function previewDictionaryDiff(local, incoming, dictionary, progress = ()
     if (before.title !== after.title) return true;
     return canonical(before.metadata) !== canonical(after.metadata);
   };
-  const first = entries(local, a);
-  const second = entries(incoming, b);
+  const first = dictionaryEntries(local, a);
+  const second = dictionaryEntries(incoming, b);
   let before = first.next().value;
   let after = second.next().value;
   let compared = 0;

@@ -785,6 +785,46 @@ async function showManage(targetId = null) {
   showScreen('manage-screen');
   await renderInstallList();
 }
+function renderMergeHistory(dictionaryId) {
+  const panel = el('details', 'pocket-panel');
+  const body = el('div', 'pocket-muted');
+  panel.append(el('summary', '', 'Historique des fusions'), body);
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open) return;
+    try {
+      const rows = await rpc('mergeHistory', {dictionaryId});
+      body.replaceChildren();
+      if (!rows.length) body.append(el('p', '', 'Aucune fusion enregistrée.'));
+      for (const row of rows) {
+        const stats = JSON.parse(row.stats);
+        const item = el('details');
+        item.append(el('summary', '', new Date(row.merged_at).toLocaleString('fr-FR') + ' · ' +
+          stats.titles + ' intitulé(s), ' + stats.fields + ' rubrique(s)'),
+          el('p', 'merge-value', 'SHA-256 sauvegarde · ' + row.backup_sha256),
+          el('p', 'merge-value', 'SHA-256 import · ' + row.incoming_sha256),
+          el('p', 'merge-value', 'SHA-256 référence · ' + row.origin_sha256),
+          el('p', '', stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'));
+        body.append(item);
+      }
+    } catch (error) { body.textContent = error.message; }
+  });
+  return panel;
+}
+
+async function restoreIndividualBackup(dictionaryId, file) {
+  if (installationBusy || exportBusy || comparisonBusy) return;
+  installationBusy = true;
+  const message = $('#restore-message');
+  try {
+    statusMessage(message, 'Validation de la sauvegarde SQLite…');
+    const status = await rpc('restoreIndividualBackup', {dictionaryId, file},
+      ({done, total}) => statusMessage(message, 'Restauration · ' + Math.floor(100 * done / total) + ' %'));
+    const labels = {restored: 'sauvegarde restaurée', installed: 'dictionnaire déjà installé', interrupted: 'installation partielle existante'};
+    statusMessage(message, labelFor(dictionaryId) + ' · ' + labels[status]);
+  } catch (error) { statusMessage(message, error.message, true); }
+  finally { installationBusy = false; await renderInstallList(); }
+}
+
 function renderInstallRow(dictionary, record) {
   const row = el('div', 'install-row');
   const details = el('div');
@@ -830,7 +870,7 @@ function renderInstallRow(dictionary, record) {
     });
     details.append(audit);
   }
-  if (record) details.append(renderTrash(dictionary));
+  if (record) details.append(renderTrash(dictionary), renderMergeHistory(dictionary.id));
   const actions = el('div', 'install-actions');
   actions.append(button);
   if (record) {
@@ -847,6 +887,11 @@ function renderInstallRow(dictionary, record) {
       input.click();
     });
     actions.append(exportButton, compareButton);
+  } else if (!partialInstallations.has(dictionary.id)) {
+    const restore = el('button', 'pocket-secondary', 'Restaurer une SQLite');
+    restore.type = 'button';
+    restore.addEventListener('click', () => chooseLocalSQLite(file => restoreIndividualBackup(dictionary.id, file)));
+    actions.append(restore);
   }
   if (record || partialInstallations.has(dictionary.id)) {
     const remove = el('button', 'pocket-secondary delete-dictionary', 'Désinstaller ce dictionnaire');
@@ -1168,6 +1213,170 @@ const comparisonLabels = {
   identityConflict: 'Conflits d’identifiant'
 };
 
+const comparisonProgress = ({label, done, total}) =>
+  statusMessage($('#comparison-message'), total ? label + ' · ' + Math.floor(100 * done / total) + ' %' : label);
+
+function chooseLocalSQLite(onFile, { compressed = false } = {}) {
+  const input = el('input');
+  input.type = 'file';
+  input.accept = '.sqlite,.sqlite3,.db,application/vnd.sqlite3' + (compressed ? ',.zst' : '');
+  input.hidden = true;
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (file) void onFile(file);
+  }, {once: true});
+  input.addEventListener('cancel', () => input.remove(), {once: true});
+  document.body.append(input);
+  input.click();
+}
+
+function mergeActionList(actions, selections) {
+  const wrapper = el('div');
+  const list = el('div');
+  const pageSize = 25;
+  let page = 0;
+  const previous = el('button', 'pocket-secondary', 'Précédent');
+  const next = el('button', 'pocket-secondary', 'Suivant');
+  const index = el('span', 'pocket-muted');
+  const showPage = () => {
+    list.replaceChildren();
+    for (const action of actions.slice(page * pageSize, (page + 1) * pageSize)) {
+      const row = el('details', 'pocket-panel');
+      row.append(el('summary', '', action.title + ' · ' + action.label));
+      for (const [label, value] of [['Votre version', action.local], ['Version importée', action.incoming], ['Référence officielle', action.reference]]) {
+        const text = value === undefined ? 'Valeur absente' : value === null ? 'Valeur NULL' : value === '' ? 'Texte vide' : value;
+        row.append(el('h3', '', label), el('p', 'merge-value', text));
+      }
+      const select = el('select');
+      select.setAttribute('aria-label', 'Choix pour ' + action.title + ' · ' + action.label);
+      const choices = [
+        ['default', action.kind === 'automatic' ? 'Suivre la décision groupée' : 'Reporter la décision'],
+        ['local', 'Conserver ma version'], ['incoming', 'Utiliser la version importée'],
+        ['manual', 'Fusionner manuellement'], ['defer', 'Reporter explicitement']
+      ];
+      for (const [value, label] of choices) {
+        const option = el('option', '', label);
+        option.value = value;
+        select.append(option);
+      }
+      const textarea = el('textarea', 'merge-edit');
+      textarea.setAttribute('aria-label', 'Texte retenu après fusion manuelle');
+      const selected = selections.get(action.id);
+      select.value = selected?.choice ?? 'default';
+      textarea.value = selected?.value ?? action.local ?? '';
+      const remember = () => {
+        textarea.hidden = select.value !== 'manual';
+        if (select.value === 'default') selections.delete(action.id);
+        else selections.set(action.id, {id: action.id, choice: select.value, value: textarea.value});
+      };
+      select.addEventListener('change', remember);
+      textarea.addEventListener('input', remember);
+      remember();
+      row.append(select, textarea);
+      list.append(row);
+    }
+    previous.disabled = page === 0;
+    next.disabled = (page + 1) * pageSize >= actions.length;
+    index.textContent = actions.length ? (page + 1) + ' / ' + Math.ceil(actions.length / pageSize) : '';
+  };
+  previous.type = next.type = 'button';
+  previous.addEventListener('click', () => { page--; showPage(); });
+  next.addEventListener('click', () => { page++; showPage(); });
+  wrapper.append(list);
+  if (actions.length > pageSize) wrapper.append(previous, index, next);
+  showPage();
+  return wrapper;
+}
+
+async function clearMergeBackup() {
+  const backup = temporaryMergeBackup;
+  if (!backup) return;
+  await (await getRoot()).removeEntry(backup.fileName).catch(error => {
+    if (error.name !== 'NotFoundError') throw error;
+  });
+  URL.revokeObjectURL(backup.url);
+  temporaryMergeBackup = null;
+}
+
+let temporaryMergeBackup;
+
+function renderTextMerge(panel, dictionaryId, plan) {
+  const selections = new Map();
+  const result = el('section', 'pocket-panel');
+  const compatible = plan.actions.filter(action => action.kind === 'automatic');
+  const conflicts = plan.actions.filter(action => action.kind === 'conflict');
+  result.append(el('h2', '', 'Fusion des intitulés et rubriques'),
+    el('p', '', compatible.length + ' changement(s) compatible(s) · ' + conflicts.length + ' arbitrage(s) · ' +
+      plan.preserved + ' changement(s) local(aux) préservé(s) · ' + plan.unsupported + ' élément(s) hors du format texte.'));
+  panel.append(result);
+  if (!plan.actions.length) return;
+  const bulk = el('label', 'pocket-muted');
+  const accept = el('input');
+  accept.type = 'checkbox';
+  accept.checked = true;
+  bulk.append(accept, document.createTextNode(' Accepter les changements compatibles'));
+  result.append(bulk);
+  for (const [label, actions] of [['Arbitrages', conflicts], ['Changements compatibles', compatible]]) {
+    if (!actions.length) continue;
+    const details = el('details', 'pocket-panel');
+    details.append(el('summary', '', label), mergeActionList(actions, selections));
+    result.append(details);
+  }
+  const controls = el('div', 'entry-actions');
+  const prepare = el('button', 'pocket-secondary', 'Préparer la sauvegarde préalable');
+  prepare.type = 'button';
+  controls.append(prepare);
+  result.append(controls);
+  const message = $('#comparison-message');
+  const handle = async task => {
+    if (comparisonBusy || installationBusy || exportBusy) return;
+    comparisonBusy = true;
+    try { await task(); }
+    catch (error) { statusMessage(message, error.message, true); }
+    finally { comparisonBusy = false; }
+  };
+  prepare.addEventListener('click', () => void handle(async () => {
+    await clearMergeBackup();
+    const snapshot = await rpc('backupTextMerge', {token: plan.token}, comparisonProgress);
+    const file = await (await (await getRoot()).getFileHandle(snapshot.fileName)).getFile();
+    const url = URL.createObjectURL(file);
+    temporaryMergeBackup = {...snapshot, url};
+    const save = el('a', 'pocket-secondary', 'Enregistrer la sauvegarde');
+    save.href = url;
+    save.download = 'climat-avant-fusion-' + dictionaryId + '.sqlite';
+    const apply = el('button', 'pocket-primary', 'Choisir la sauvegarde et appliquer la fusion');
+    apply.type = 'button';
+    apply.addEventListener('click', () => chooseLocalSQLite(backup => handle(async () => {
+      if (!confirm('Appliquer les choix de fusion aux intitulés et rubriques de ' + labelFor(dictionaryId) + ' ?')) return;
+      const stats = await rpc('commitTextMerge', {
+        token: plan.token, backup, selections: [...selections.values()], acceptCompatible: accept.checked
+      }, comparisonProgress);
+      let warning = '';
+      try { await markDictionaryModified(dictionaryId); }
+      catch (error) { warning = ' · Registre local à actualiser · ' + error.message; }
+      await clearMergeBackup();
+      result.replaceChildren(el('h2', '', 'Fusion enregistrée'),
+        el('p', '', stats.titles + ' intitulé(s) · ' + stats.fields + ' rubrique(s) · ' +
+          stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'));
+      const report = el('button', 'pocket-secondary', 'Exporter le rapport');
+      report.type = 'button';
+      report.addEventListener('click', () => {
+        const download = el('a');
+        const url = URL.createObjectURL(new Blob([JSON.stringify({dictionaryId, ...stats}, null, 2)], {type:'application/json'}));
+        download.href = url;
+        download.download = 'climat-rapport-fusion-' + dictionaryId + '.json';
+        download.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      result.append(report);
+      statusMessage(message, 'Fusion terminée' + warning, Boolean(warning));
+    })));
+    controls.replaceChildren(save, apply);
+    statusMessage(message, 'Enregistrez la sauvegarde dans Fichiers, puis sélectionnez ce même fichier pour appliquer vos choix.');
+  }));
+}
+
 $('#comparison-file').addEventListener('change', async () => {
   const file = $('#comparison-file').files?.[0];
   const dictionaryId = comparisonTarget;
@@ -1179,14 +1388,37 @@ $('#comparison-file').addEventListener('change', async () => {
   panel.replaceChildren();
   panel.hidden = true;
   try {
-    const report = await rpc('compareSQLite', { dictionaryId, file }, ({ label, done, total }) => {
-      statusMessage(message, total ? label + ' · ' + Math.floor(100 * done / total) + ' %' : label);
-    });
+    await clearMergeBackup();
+    const report = await rpc('compareSQLite', { dictionaryId, file }, comparisonProgress);
     const close = el('button', 'pocket-secondary', 'Fermer la comparaison');
     close.type = 'button';
-    close.addEventListener('click', () => { panel.hidden = true; panel.replaceChildren(); statusMessage(message, ''); });
+    close.addEventListener('click', async () => {
+      if (comparisonBusy) return;
+      try {
+        await rpc('cancelTextMerge');
+        await clearMergeBackup();
+        panel.hidden = true;
+        panel.replaceChildren();
+        statusMessage(message, '');
+      } catch (error) { statusMessage(message, error.message, true); }
+    });
+    const merge = el('button', 'pocket-secondary', 'Préparer une fusion avec la référence officielle');
+    merge.type = 'button';
+    merge.addEventListener('click', () => chooseLocalSQLite(async reference => {
+      if (comparisonBusy || installationBusy || exportBusy) return;
+      comparisonBusy = true;
+      try {
+        statusMessage(message, 'Vérification de la référence et de la filiation déclarée…');
+        const plan = await rpc('prepareTextMerge', {dictionaryId, file, reference}, comparisonProgress);
+        merge.remove();
+        renderTextMerge(panel, dictionaryId, plan);
+        statusMessage(message, 'Plan de fusion prêt. Les nouvelles fiches, sources et relations restent visibles dans l’aperçu.');
+      } catch (error) { statusMessage(message, error.message, true); }
+      finally { comparisonBusy = false; }
+    }, {compressed: true}));
     panel.append(el('h2', '', 'Comparaison · ' + labelFor(dictionaryId)),
-      el('p', 'pocket-muted', 'Aperçu en lecture seule. La référence commune n’est pas établie. Une fiche peut figurer dans plusieurs catégories.'), close);
+      el('p', 'pocket-muted', 'Une fiche peut figurer dans plusieurs catégories. Pour fusionner des textes, sélectionnez ensuite la distribution officielle d’origine au format SQLite ou Zstandard.'),
+      close, merge);
     for (const [category, label] of Object.entries(comparisonLabels)) {
       const count = report.counts[category] || 0;
       const summary = label + ' · ' + count.toLocaleString('fr-FR');
