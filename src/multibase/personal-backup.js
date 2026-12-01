@@ -22,7 +22,7 @@ export async function openPersonalBackup(file) {
       files.set(entry.filename, entry);
     }
     const header = files.get('manifest.json');
-    if (!header || header.uncompressedSize > MAX_MANIFEST_BYTES) throw new Error('Manifeste de sauvegarde introuvable ou trop volumineux.');
+    if (!header || header.compressionMethod !== 0 || header.uncompressedSize > MAX_MANIFEST_BYTES) throw new Error('Manifeste de sauvegarde introuvable ou trop volumineux.');
     const manifest = JSON.parse(await header.getData(new TextWriter(), { checkSignature: true }));
     if (manifest.format !== BACKUP_FORMAT || !Array.isArray(manifest.dictionaries) || !Array.isArray(manifest.missing) ||
         manifest.dictionaries.length === 0 || files.size !== manifest.dictionaries.length + 1) {
