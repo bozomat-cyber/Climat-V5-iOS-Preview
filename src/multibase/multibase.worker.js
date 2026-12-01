@@ -1,3 +1,5 @@
+import { initZstd } from '../../node_modules/zstd-stream/dist/loader.js';
+import { ZstdCompressor } from '../../node_modules/zstd-stream/dist/compressor.js';
 import { pumpZstdFile } from '../zstd-file-pump.js';
 import { applyTextMerge, planTextMerge, readExchangeOrigin, resolveTextMerge, writeExchangeOrigin } from './text-merge.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -326,17 +328,17 @@ async function deleteDictionary(dictionaryId) {
   }
   return {deleted: true, beforeBytes, afterBytes, removedBytes: beforeBytes - afterBytes};
 }
-async function exportSnapshot(dictionaryId, onProgress) {
+async function exportSnapshot(dictionaryId, onProgress, { zstd = false } = {}) {
   onProgress('Ouverture du dictionnaire', 0, 0);
   const record = await readInstallRecord(dictionaryId);
   if (!record) throw new Error('Dictionnaire non installé.');
   const { db } = await openDictionary(dictionaryId);
   const root = await rootDirectory();
   const key = 'climat-export-' + crypto.randomUUID();
-  const fileName = key + '.sqlite';
+  const fileName = key + (zstd ? '.sqlite.zst' : '.sqlite');
   const pageBytes = db.selectValue('PRAGMA page_size') * db.selectValue('PRAGMA page_count');
   const inMemory = pageBytes <= 16 * 1024 * 1024;
-  let pool, snapshot, target;
+  let pool, snapshot, target, compressor;
   let completed = false;
   try {
     onProgress('Préparation de la copie de travail', 0, 0);
@@ -350,24 +352,45 @@ async function exportSnapshot(dictionaryId, onProgress) {
     verifySnapshot(snapshot);
     onProgress('Ouverture du fichier de sauvegarde', 0, 0);
     target = await (await root.getFileHandle(fileName, {create: true})).createSyncAccessHandle();
+    if (zstd) {
+      await initZstd();
+      compressor = new ZstdCompressor(19);
+      await compressor.init();
+    }
     const digest = sha256.create();
-    const write = (chunk, offset, total) => {
-      if (target.write(chunk, {at: offset}) !== chunk.byteLength) throw new Error('Écriture de sauvegarde incomplète.');
+    let bytes = 0;
+    const emit = chunk => {
+      if (!chunk.byteLength) return;
+      if (target.write(chunk, {at: bytes}) !== chunk.byteLength) throw new Error('Écriture de sauvegarde incomplète.');
       digest.update(chunk);
-      onProgress('Préparation du fichier', offset + chunk.byteLength, total);
+      bytes += chunk.byteLength;
     };
-    let bytes;
+    const write = (chunk, offset, total) => {
+      if (compressor) {
+        for (let i = 0; i < chunk.byteLength; i += compressor.inputBufferSize) {
+          emit(compressor.compressStep(chunk, i, Math.min(compressor.inputBufferSize, chunk.byteLength - i)));
+        }
+      } else emit(chunk);
+      onProgress(zstd ? 'Compression Zstandard' : 'Préparation du fichier', offset + chunk.byteLength, total);
+    };
     if (inMemory) {
       const contents = sqlite3.capi.sqlite3_js_db_export(snapshot.pointer);
       write(contents, 0, contents.byteLength);
-      bytes = contents.byteLength;
-    } else bytes = streamDatabaseFile(sqlite3, snapshot, write);
+    } else streamDatabaseFile(sqlite3, snapshot, write);
+    if (compressor) {
+      let result;
+      do {
+        result = compressor.compressFinish();
+        emit(result.output);
+      } while (!result.done);
+    }
     target.flush();
     if (target.getSize() !== bytes) throw new Error('Taille de la sauvegarde incorrecte.');
     completed = true;
     return { fileName, bytes, sha256: bytesToHex(digest.digest()), originSha256: record.sqliteSha256 };
   } finally {
     try {
+      compressor?.destroy();
       target?.close();
       snapshot?.close();
       await pool?.removeVfs();
@@ -597,14 +620,15 @@ async function restoreBackupMember(bundle, item, onProgress) {
       const { done, value } = await reader.read();
       if (done) return undefined;
       count += value.length;
-      if (count > item.bytes) throw new Error('Le membre dépasse sa taille déclarée.');
+      if (count > (item.bytes ?? MAX_EXTERNAL_SQLITE_BYTES)) throw new Error('Le membre dépasse sa taille déclarée.');
       digest.update(value);
-      onProgress(item.id, count, item.bytes);
+      onProgress(item.id, count, item.bytes ?? 0);
       return value;
     });
     await extraction;
     record.snapshotSha256 = bytesToHex(digest.digest());
-    if (count !== item.bytes || (item.sha256 && record.snapshotSha256 !== item.sha256)) {
+    record.bytes = count;
+    if ((item.bytes != null && count !== item.bytes) || (item.sha256 && record.snapshotSha256 !== item.sha256)) {
       throw new Error('SHA-256 ou taille de sauvegarde incorrecte.');
     }
     const db = new pool.OpfsSAHPoolDb(path, 'r');
@@ -651,9 +675,22 @@ async function execute(type, payload = {}, onProgress) {
   if (type === 'restorePersonalBackup') return restorePersonalBackup(payload.file, onProgress);
   if (type === 'restoreIndividualBackup') {
     const file = payload.file;
-    if (!(file instanceof Blob) || file.size < 100 || file.size > MAX_EXTERNAL_SQLITE_BYTES) throw new Error('Taille de sauvegarde incompatible.');
-    return restoreBackupMember({extract: (_item, destination) => file.stream().pipeTo(destination)},
-      {id: payload.dictionaryId, bytes: file.size}, onProgress);
+    if (!(file instanceof Blob) || file.size < 4 || file.size > MAX_EXTERNAL_SQLITE_BYTES) throw new Error('Taille de sauvegarde incompatible.');
+    const magic = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    const zstd = magic[0] === 0x28 && magic[1] === 0xb5 && magic[2] === 0x2f && magic[3] === 0xfd;
+    if (!zstd && file.size < 100) throw new Error('Taille de sauvegarde incompatible.');
+    const extract = async (_item, destination) => {
+      if (!zstd) return file.stream().pipeTo(destination);
+      const writer = destination.getWriter();
+      try {
+        await pumpZstdFile(file, {onOutputChunk: chunk => writer.write(chunk.slice())});
+        await writer.close();
+      } catch (error) {
+        await writer.abort(error).catch(() => {});
+        throw error;
+      } finally { writer.releaseLock(); }
+    };
+    return restoreBackupMember({extract}, {id: payload.dictionaryId, bytes: zstd ? null : file.size}, onProgress);
   }
   if (type === 'prepareTextMerge') return prepareTextMerge(payload.dictionaryId, payload.file, payload.reference, onProgress);
   if (type === 'backupTextMerge') return backupTextMerge(payload.token, onProgress);
@@ -666,7 +703,7 @@ async function execute(type, payload = {}, onProgress) {
   if (type === 'cancelTextMerge') { activeMerge = null; return; }
   if (type === 'compareBackupZip') return compareBackupZip(payload.file, onProgress);
   if (type === 'compareSQLite') return compareSQLite(payload.dictionaryId, payload.file, onProgress);
-  if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress);
+  if (type === 'exportSnapshot') return exportSnapshot(payload.dictionaryId, onProgress, {zstd: payload.zstd === true});
   if (type === 'releaseStagingCopy') return releaseStagingCopy(payload.dictionaryId);
   if (type === 'deleteDictionary') return deleteDictionary(payload.dictionaryId);
   if (type === 'status') {

@@ -819,7 +819,7 @@ async function restoreIndividualBackup(dictionaryId, file) {
   try {
     statusMessage(message, 'Validation de la sauvegarde SQLite…');
     const status = await rpc('restoreIndividualBackup', {dictionaryId, file},
-      ({done, total}) => statusMessage(message, 'Restauration · ' + Math.floor(100 * done / total) + ' %'));
+      ({done, total}) => statusMessage(message, 'Restauration · ' + (total ? Math.floor(100 * done / total) + ' %' : formatBytes(done))));
     const labels = {restored: 'sauvegarde restaurée', installed: 'dictionnaire déjà installé', interrupted: 'installation partielle existante'};
     statusMessage(message, labelFor(dictionaryId) + ' · ' + labels[status]);
   } catch (error) { statusMessage(message, error.message, true); }
@@ -892,9 +892,9 @@ function renderInstallRow(dictionary, record) {
     });
     actions.append(exportButton, rawExportButton, compareButton);
   } else if (!partialInstallations.has(dictionary.id)) {
-    const restore = el('button', 'pocket-secondary', 'Restaurer une SQLite');
+    const restore = el('button', 'pocket-secondary', 'Restaurer une SQLite ou Zstandard');
     restore.type = 'button';
-    restore.addEventListener('click', () => chooseLocalSQLite(file => restoreIndividualBackup(dictionary.id, file)));
+    restore.addEventListener('click', () => chooseLocalSQLite(file => restoreIndividualBackup(dictionary.id, file), {compressed: true}));
     actions.append(restore);
   }
   if (record || partialInstallations.has(dictionary.id)) {
@@ -1617,7 +1617,8 @@ async function prepareExport(dictionaryId = null, { raw = false } = {}) {
       missing,
       dictionaries: []
     };
-    const storageName = raw ? null : 'climat-export-' + crypto.randomUUID() + '.zip';
+    const zstd = Boolean(dictionaryId && !raw);
+    const storageName = dictionaryId || raw ? null : 'climat-export-' + crypto.randomUUID() + '.zip';
     let zip;
     if (storageName) {
       temporary.add(storageName);
@@ -1629,7 +1630,7 @@ async function prepareExport(dictionaryId = null, { raw = false } = {}) {
     for (const [index, record] of records.entries()) {
       const prefix = (index + 1) + ' / ' + records.length + ' · ' + labelFor(record.id);
       statusMessage(message, prefix + ' · Préparation');
-      snapshot = await rpc('exportSnapshot', { dictionaryId: record.id }, ({ label, done, total }) => {
+      snapshot = await rpc('exportSnapshot', { dictionaryId: record.id, zstd }, ({ label, done, total }) => {
         statusMessage(message, prefix + ' · ' + label + (total ? ' ' + Math.floor(100 * done / total) + ' %' : ''));
       });
       temporary.add(snapshot.fileName);
@@ -1653,7 +1654,7 @@ async function prepareExport(dictionaryId = null, { raw = false } = {}) {
     }
     const finalName = storageName || snapshot.fileName;
     const file = await (await root.getFileHandle(finalName)).getFile();
-    const name = dictionaryId ? dictionaryId + (raw ? '.sqlite' : '-sauvegarde.zip') : manifest.partial ? 'CliMat_V5_Sauvegarde_partielle.zip' : 'CliMat_V5_Sauvegarde.zip';
+    const name = dictionaryId ? dictionaryId + (raw ? '.sqlite' : '-sauvegarde.sqlite.zst') : manifest.partial ? 'CliMat_V5_Sauvegarde_partielle.zip' : 'CliMat_V5_Sauvegarde.zip';
     const url = URL.createObjectURL(file);
     currentExport = { url, storageName: finalName };
     temporary.delete(finalName);
@@ -1661,7 +1662,7 @@ async function prepareExport(dictionaryId = null, { raw = false } = {}) {
     download.href = url;
     download.download = name;
     result.append(download);
-    const shareFile = new File([file], name, { type: raw ? 'application/vnd.sqlite3' : 'application/zip' });
+    const shareFile = new File([file], name, { type: zstd ? 'application/zstd' : raw ? 'application/vnd.sqlite3' : 'application/zip' });
     if (navigator.canShare?.({ files: [shareFile] })) {
       const share = el('button', 'pocket-secondary', 'Partager');
       share.addEventListener('click', () => navigator.share({ files: [shareFile] }).catch((error) => {
@@ -1763,7 +1764,7 @@ async function init() {
   refreshButton.type = 'button';
   refreshButton.addEventListener('click', () => void reloadNewVersion(refreshButton));
   $('#storage-estimate').before(refreshButton);
-  $('#version-label').textContent = 'CliMat V5 iOS · 5.0.0-preview.4 · ' + __CLIMAT_BUILD_COMMIT__;
+  $('#version-label').textContent = 'CliMat V5 iOS · 5.0.0-preview.5 · ' + __CLIMAT_BUILD_COMMIT__;
   $('#offline-label').textContent = navigator.onLine ? 'En ligne' : 'Hors ligne';
   window.addEventListener('online', () => { $('#offline-label').textContent = 'En ligne'; });
   window.addEventListener('offline', () => { $('#offline-label').textContent = 'Hors ligne'; });
