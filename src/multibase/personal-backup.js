@@ -15,7 +15,8 @@ export async function openPersonalBackup(file) {
     const allowed = new Set(['manifest.json', ...DICTIONARIES.map(({id}) => id + '.sqlite')]);
     for await (const entry of zip.getEntriesGenerator()) {
       if (!allowed.has(entry.filename) || files.has(entry.filename) || entry.directory || entry.encrypted ||
-          entry.compressionMethod !== 0 || entry.uncompressedSize !== entry.compressedSize) {
+          ![0, 8].includes(entry.compressionMethod) ||
+          (entry.compressionMethod === 0 && entry.uncompressedSize !== entry.compressedSize)) {
         throw new Error('Membre de sauvegarde ZIP incompatible : ' + entry.filename);
       }
       files.set(entry.filename, entry);

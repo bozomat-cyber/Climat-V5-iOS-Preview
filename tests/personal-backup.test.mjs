@@ -4,7 +4,7 @@ import { BlobReader, BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js/in
 import { DICTIONARIES } from '../src/multibase/catalog.js';
 import { BACKUP_FORMAT, openPersonalBackup } from '../src/multibase/personal-backup.js';
 
-async function backup(override = {}) {
+async function backup(override = {}, level = 0) {
   const dictionary = DICTIONARIES.find((item) => item.id === 'resolutions');
   const content = new Uint8Array(128).fill(42);
   const manifest = {
@@ -17,7 +17,7 @@ async function backup(override = {}) {
     ...override
   };
   const zip = new ZipWriter(new BlobWriter(), {useWebWorkers: false});
-  await zip.add('resolutions.sqlite', new BlobReader(new Blob([content])), {level: 0});
+  await zip.add('resolutions.sqlite', new BlobReader(new Blob([content])), {level});
   await zip.add('manifest.json', new TextReader(JSON.stringify(manifest)), {level: 0});
   return { file: await zip.close(), content };
 }
@@ -36,4 +36,14 @@ test('Une sauvegarde partielle se valide et son membre peut être lu progressive
 test('Une sauvegarde partielle ne peut se déclarer complète', async () => {
   const {file} = await backup({partial: false});
   await assert.rejects(openPersonalBackup(file), /absents est incohérente/);
+});
+
+test('Une sauvegarde compressée restitue les octets SQLite', async () => {
+  const {file, content} = await backup({}, 6);
+  const bundle = await openPersonalBackup(file);
+  const chunks = [];
+  try {
+    await bundle.extract(bundle.dictionaries[0], new WritableStream({write: chunk => chunks.push(chunk)}));
+    assert.deepEqual(new Uint8Array(await new Blob(chunks).arrayBuffer()), content);
+  } finally { await bundle.close(); }
 });
