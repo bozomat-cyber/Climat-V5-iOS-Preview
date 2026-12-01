@@ -354,7 +354,7 @@ async function exportSnapshot(dictionaryId, onProgress, { zstd = false } = {}) {
     target = await (await root.getFileHandle(fileName, {create: true})).createSyncAccessHandle();
     if (zstd) {
       await initZstd();
-      compressor = new ZstdCompressor(19);
+      compressor = new ZstdCompressor(10);
       await compressor.init();
     }
     const digest = sha256.create();
