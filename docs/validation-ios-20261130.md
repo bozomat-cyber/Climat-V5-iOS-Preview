@@ -39,3 +39,7 @@ Le chemin SAHPOOL est maintenant privilégié lors d’une nouvelle installation
 Le scénario de fusion a ensuite vérifié dans les deux navigateurs l’ajout d’une fiche personnelle avec sa source et sa relation. Le parcours séparé avec les neuf dictionnaires a validé sur Chromium l’installation, l’export hors ligne et la restauration dans un profil vierge. WebKit Linux a validé l’installation et l’export individuel hors ligne de Résolutions.
 
 [Ajout personnel et fusion en navigateur](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46584089682) · [Parcours à neuf dictionnaires](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46583921758)
+
+Chromium et WebKit Linux ont également validé sur Résolutions l’import d’une mise à la corbeille proposée. Le test vérifie que la case est décochée à l’ouverture du plan, puis sélectionne la fiche et contrôle le bilan après fusion. Les tests SQLite vérifient que le contenu et les relations restent en corbeille et qu’une restauration distincte retrouve l’édition personnelle.
+
+[Validation navigateur des décisions de corbeille](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46584303825)
