@@ -26,3 +26,11 @@ Le ZIP pèse 59 682 139 octets. Son empreinte SHA-256 est `1ae62aef5a768d6274fbd
 ## Validation sur iPhone à effectuer sur une candidate
 
 Mesurer l’espace utilisé pendant l’installation et la reprise de Prénoms, puis tester la même archive depuis Safari et la PWA installée. Vérifier la réouverture en mode avion, la recherche des deux Georges, les fiches personnelles, la corbeille et les liens entre dictionnaires. Vérifier le téléchargement et le partage des sauvegardes vers Fichiers et iCloud Drive. Mesurer l’export groupé et la comparaison de Prénoms. Rejouer aussi la restauration ZIP dans un stockage vide. La validation de la fusion complète attend son intégration.
+
+## Reprise du 1er décembre 2026
+
+Le scénario navigateur sur Résolutions a installé l’archive officielle, rouvert SQLite, comparé une SQLite modifiée, vérifié l’archive d’origine Zstandard et préparé une sauvegarde externe. Chromium et WebKit Linux ont refusé le mauvais fichier de sauvegarde et appliqué la fusion hors ligne après sélection du bon fichier. Chromium a aussi restauré la sauvegarde individuelle dans un profil vierge.
+
+[Contrôles de fusion et réouverture SQLite](https://github.com/bozomat-cyber/CliMat-V5-Automatisation/actions/runs/46583280240)
+
+Le chemin SAHPOOL est maintenant privilégié lors d’une nouvelle installation, avec validation avant publication de la base locale. Les installations antérieures restent ouvertes selon le stockage enregistré. La restauration individuelle, l’arbitrage sans référence et les ajouts personnels exigent aussi les essais sur iPhone physique.

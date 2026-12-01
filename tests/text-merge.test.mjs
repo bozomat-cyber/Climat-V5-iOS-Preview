@@ -81,3 +81,46 @@ test('les suppressions et les collisions ne font pas partie des écritures de te
     assert.equal(readExchangeOrigin(incoming, 'anatomie'), null);
   } finally { [ours, incoming, base].forEach(db => db.close()); }
 });
+
+test('sans référence, les textes divergents restent soumis à une décision explicite', () => {
+  const ours = openFixture(), incoming = openFixture();
+  try {
+    incoming.exec("UPDATE field_values SET content='Import 2' WHERE field_key='second'");
+    const plan = planTextMerge(ours, incoming, null, dictionary);
+    assert.equal(plan.verifiedReference, false);
+    assert.equal(plan.actions[0].kind, 'conflict');
+    assert.equal(resolveTextMerge(plan, [], true).writes.length, 0);
+  } finally { ours.close(); incoming.close(); }
+});
+
+test('un changement de source empêche la mise à jour automatique du texte', () => {
+  const [ours, incoming, base] = [openFixture(), openFixture(), openFixture()];
+  try {
+    incoming.exec("UPDATE field_values SET content='Import 2' WHERE field_key='second'; UPDATE sources SET name='Autre référence'");
+    const plan = planTextMerge(ours, incoming, base, dictionary);
+    assert.equal(plan.actions[0].kind, 'conflict');
+    assert.equal(plan.actions[0].associationsDiffer, true);
+  } finally { [ours, incoming, base].forEach(db => db.close()); }
+});
+
+test('ajout uniquement conserve l’UUID, les rubriques, la source et la relation sans retoucher les fiches locales', async () => {
+  const {createPersonalEntry, getDictionaryEntry, getDictionarySources, getOutgoingRelations} = await import('../src/multibase/sqlite-adapters.js');
+  const [ours, incoming, base] = [openFixture(), openFixture(), openFixture()];
+  try {
+    const created = createPersonalEntry(incoming, dictionary, 'Clé', {first:'Fiche personnelle'},
+      [{name:'Référence personnelle', fieldKey:'first', excerpt:'Extrait personnel'}],
+      [{targetDictionary:'resolutions', targetId:'1', type:'Témoin'}]);
+    incoming.exec("UPDATE field_values SET content='Import 2' WHERE field_key='second'");
+    const plan = planTextMerge(ours, incoming, base, dictionary);
+    assert.deepEqual(plan.additions.map(entry => String(entry.id)), [created.id]);
+    const selection = resolveTextMerge(plan, [], true, {additions:[created.uuid], additionsOnly:true});
+    const result = applyTextMerge(ours, dictionary, selection, audit);
+    assert.equal(result.created, 1);
+    assert.equal(result.fields, 0);
+    assert.equal(ours.selectValue("SELECT content FROM field_values WHERE field_key='second'"), 'Base 2');
+    assert.equal(getDictionaryEntry(ours, dictionary, created.id).fields[0].content, 'Fiche personnelle');
+    assert.equal(getDictionarySources(ours, dictionary, created.id)[0].excerpt, 'Extrait personnel');
+    assert.equal(getOutgoingRelations(ours, dictionary, created.id)[0].targetId, '1');
+    assert.equal(planTextMerge(ours, incoming, base, dictionary).additions.length, 0);
+  } finally { [ours, incoming, base].forEach(db => db.close()); }
+});

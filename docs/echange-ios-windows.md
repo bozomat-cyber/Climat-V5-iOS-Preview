@@ -1,6 +1,6 @@
 # Échange documentaire CliMat V5 iOS et Windows
 
-Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. La gestion permet aussi de prévisualiser une SQLite individuelle. La restauration ZIP peut réinstaller les dictionnaires absents. Le remplacement des bases installées et la fusion restent à intégrer.
+Cette version de travail décrit le paquet officiel et les conventions proposées pour les sauvegardes personnelles. La branche propose les exports individuels SQLite et les sauvegardes ZIP. La gestion permet aussi de prévisualiser une SQLite individuelle. La restauration ZIP peut réinstaller les dictionnaires absents. La fusion couvre les intitulés, rubriques textuelles et ajouts personnels compatibles. Le remplacement des bases installées et la fusion des sources et relations de fiches existantes restent à intégrer.
 
 ## Distribution officielle
 
@@ -45,9 +45,11 @@ La fusion doit reprendre les nouveautés compatibles, conserver les modification
 ## Fusion de textes avec la référence officielle
 
 1. Sur la ligne du dictionnaire installé, ouvrir **Comparer une SQLite** et choisir l’export individuel à analyser.
-2. Choisir **Préparer une fusion avec la référence officielle**, puis sélectionner la distribution d’origine `.sqlite.zst` ou `.sqlite`. Le moteur vérifie l’empreinte SHA‑256 de la SQLite officielle. L’export importé identifie son origine dans `climat_exchange_origin(dictionary_id, sha256)`. Une SQLite officielle strictement identique à la référence est acceptée également. Les exports plus anciens sans origine déclarée restent comparables en lecture seule.
+2. Choisir **Préparer une fusion avec la référence officielle**, puis sélectionner la distribution d’origine `.sqlite.zst` ou `.sqlite`. Le moteur vérifie l’empreinte SHA‑256 de la SQLite officielle. L’export importé identifie son origine dans `climat_exchange_origin(dictionary_id, sha256)`. Une SQLite officielle strictement identique à la référence est acceptée également. Pour un export plus ancien ou sans référence vérifiable, choisir **Arbitrer des textes sans référence**. Chaque changement textuel exige alors une décision explicite.
 3. Vérifier les intitulés et rubriques des fiches présentes dans les trois versions. Les textes modifiés des deux côtés, les valeurs locales explicitement vides et les vides importés demandent un choix. Le contenu local demeure si la décision est reportée.
 4. Préparer puis enregistrer la sauvegarde SQLite dans Fichiers. Resélectionner ce fichier avant de confirmer l’application des choix. La révision locale et l’empreinte de la sauvegarde sont contrôlées avant la transaction.
 5. Le résultat peut être téléchargé en JSON. Les 50 dernières opérations sont consultables depuis l’historique du dictionnaire. Les exports individuels de ce format se restaurent dans un emplacement libre avec **Restaurer une SQLite**.
 
-Cette commande traite les intitulés et rubriques textuelles. L’aperçu général continue de signaler les nouvelles fiches, les suppressions, les différences de sources, de relations et de métadonnées. Leur fusion spécialisée reste à intégrer.
+**Ajout uniquement** applique les fiches personnelles cochées en conservant leurs identifiants locaux, UUID, rubriques en texte, sources et relations compatibles. Une collision ou un lien vers une identité personnelle qui ne peut être résolue reste à examiner. Les fiches documentaires nouvelles sans UUID, les suppressions et les changements de sources, de relations ou de métadonnées des fiches existantes figurent dans l’aperçu. Leur fusion spécialisée reste à intégrer.
+
+Les textes compatibles passent en arbitrage si leurs sources ou relations diffèrent entre les versions. Un arbitrage textuel préserve les associations locales.

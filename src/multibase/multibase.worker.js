@@ -485,24 +485,25 @@ async function prepareTextMerge(dictionaryId, file, referenceFile, onProgress) {
   const dictionaryVersion = installedDistribution(dictionaryFor(dictionaryId), record.sqliteSha256);
   if (!dictionaryVersion) throw new Error('Distribution locale d’origine inconnue.');
   const { db: local, dictionary } = await openDictionary(dictionaryId);
-  return withStagedSQLite(referenceFile, 'Lecture de la référence officielle', onProgress, async (reference, hash) => {
-    return withStagedSQLite(file, 'Lecture de la version à fusionner', onProgress, (incoming, incomingSha256) => {
-      if (readExchangeOrigin(incoming, dictionaryId) !== hash && incomingSha256 !== hash) {
-        throw new Error('La version importée doit être un export qui indique cette distribution d’origine.');
-      }
-      local.exec('BEGIN');
-      const start = revision(local);
-      let plan;
-      try {
-        plan = planTextMerge(local, incoming, reference, dictionary,
-          (done, total) => onProgress('Analyse des intitulés et rubriques', done, total));
-      } finally { local.exec('ROLLBACK'); }
-      const token = crypto.randomUUID();
-      activeMerge = {token, db: local, dictionary, plan, revision: start, incomingSha256, originSha256: hash};
-      checkMerge(token);
-      return {token, ...plan};
-    });
-  }, dictionaryVersion);
+  const prepare = (reference, hash) => withStagedSQLite(file, 'Lecture de la version à fusionner', onProgress, (incoming, incomingSha256) => {
+    if (reference && readExchangeOrigin(incoming, dictionaryId) !== hash && incomingSha256 !== hash) {
+      throw new Error('La version importée doit être un export qui indique cette distribution d’origine.');
+    }
+    local.exec('BEGIN');
+    const start = revision(local);
+    let plan;
+    try {
+      plan = planTextMerge(local, incoming, reference, dictionary,
+        (done, total) => onProgress('Analyse des intitulés et rubriques', done, total));
+    } finally { local.exec('ROLLBACK'); }
+    const token = crypto.randomUUID();
+    activeMerge = {token, db: local, dictionary, plan, revision: start, incomingSha256, originSha256: hash ?? ''};
+    checkMerge(token);
+    return {token, ...plan};
+  });
+  return referenceFile
+    ? withStagedSQLite(referenceFile, 'Lecture de la référence officielle', onProgress, prepare, dictionaryVersion)
+    : prepare(null, null);
 }
 
 async function backupTextMerge(token, onProgress) {
@@ -518,16 +519,17 @@ async function backupTextMerge(token, onProgress) {
   return snapshot;
 }
 
-async function commitTextMerge({token, selections, acceptCompatible, backup}, onProgress) {
+async function commitTextMerge({token, selections, acceptCompatible, backup, additions, additionsOnly}, onProgress) {
   const session = checkMerge(token);
   if (!(backup instanceof Blob) || backup.size !== session.backup?.bytes) {
     throw new Error('Sélectionnez le fichier de sauvegarde préparé pour cette fusion.');
   }
   onProgress('Vérification de la sauvegarde', 0, 0);
   if (await hashFile(backup) !== session.backup.sha256) throw new Error('La sauvegarde sélectionnée a une empreinte différente.');
-  const selection = resolveTextMerge(session.plan, selections, acceptCompatible);
+  const selection = resolveTextMerge(session.plan, selections, acceptCompatible, { additions, additionsOnly });
   const stats = applyTextMerge(session.db, session.dictionary, selection,
     { incomingSha256: session.incomingSha256, backupSha256: session.backup.sha256, originSha256: session.originSha256 }, () => checkMerge(token));
+  activeValidation.entryCount += stats.created;
   activeMerge = null;
   return { ...stats, preserved: session.plan.preserved, unsupported: session.plan.unsupported, backupSha256: session.backup.sha256 };
 }

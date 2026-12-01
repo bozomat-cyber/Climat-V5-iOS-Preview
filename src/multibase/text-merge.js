@@ -1,6 +1,7 @@
+import { planPersonalAdditions } from './personal-additions.js';
 import { compareComponent } from './comparison.js';
 import { dictionaryEntries } from './dictionary-diff.js';
-import { editEntryTitle, editFieldValue, getEntryFields, validateDictionaryDatabase } from './sqlite-adapters.js';
+import { createPersonalEntry, editEntryTitle, editFieldValue, getDictionarySources, getEntryFields, getOutgoingRelations, validateDictionaryDatabase } from './sqlite-adapters.js';
 
 export function writeExchangeOrigin(db, dictionaryId, sha256) {
   db.exec('DROP TABLE IF EXISTS climat_exchange_origin');
@@ -29,29 +30,34 @@ function titleValue(title) {
   return { kind: 'present', fingerprint: 'title:' + title, value: title };
 }
 
-// The local installation and the incoming export must both identify the supplied,
-// hash-verified documentary distribution before this planner is called.
+// A verified reference enables compatible changes. Without it, every
+// changed text must be resolved explicitly.
 export function planTextMerge(local, incoming, reference, dictionary, progress = () => {}) {
-  const validations = [local, incoming, reference].map(db =>
-    validateDictionaryDatabase(db, dictionary, { allowDifferentCount: true }));
-  const [ours, theirs, base] = [local, incoming, reference].map((db, i) => dictionaryEntries(db, validations[i]));
+  const sources = reference ? [local, incoming, reference] : [local, incoming];
+  const validations = sources.map(db => validateDictionaryDatabase(db, dictionary, { allowDifferentCount: true }));
+  const [ours, theirs, base] = sources.map((db, i) => dictionaryEntries(db, validations[i]));
   const labels = new Map(getEntryFields(local, dictionary).map(field => [String(field.field_key), field.label]));
   const json = validations[0].kind === 'pathologies';
   const actions = [];
   let preserved = 0;
   let unsupported = 0;
-  let l = ours.next().value;
+  let l = reference ? ours.next().value : null;
   let r = theirs.next().value;
   let examined = 0;
-  for (const ancestor of base) {
-    while (l && l.id < ancestor.id) l = ours.next().value;
-    while (r && r.id < ancestor.id) r = theirs.next().value;
-    if (++examined % 200 === 0) progress(examined, validations[2].entryCount);
-    if (l?.id !== ancestor.id || r?.id !== ancestor.id || l.uuid || r.uuid || l.deleted || r.deleted) continue;
+  const total = (validations[2] ?? validations[0]).entryCount;
+  for (const anchor of base ?? ours) {
+    if (reference) {
+      while (l && l.id < anchor.id) l = ours.next().value;
+    } else l = anchor;
+    while (r && r.id < anchor.id) r = theirs.next().value;
+    if (++examined % 200 === 0) progress(examined, total);
+    if (l?.id !== anchor.id || r?.id !== anchor.id || l.uuid !== r.uuid ||
+        (reference && l.uuid !== anchor.uuid) || l.deleted || r.deleted) continue;
 
+    const first = actions.length;
     const add = (field, localValue, incomingValue, baseline) => {
       if (localValue.fingerprint === incomingValue.fingerprint) return;
-      if (incomingValue.fingerprint === baseline.fingerprint) { preserved++; return; }
+      if (baseline && incomingValue.fingerprint === baseline.fingerprint) { preserved++; return; }
       // A missing component can be an intentional deletion. Structured
       // Pathologies values are outside the text editor's lossless write path.
       if (incomingValue.kind === 'absent' || typeof incomingValue.value !== 'string' ||
@@ -59,34 +65,51 @@ export function planTextMerge(local, incoming, reference, dictionary, progress =
         unsupported++;
         return;
       }
-      const disposition = compareComponent({ local: localValue, incoming: incomingValue, reference: baseline, verifiedReference: true });
+      const disposition = compareComponent({
+        local: localValue, incoming: incomingValue, reference: baseline, verifiedReference: Boolean(reference)
+      });
       const automatic = (disposition === 'update' || disposition === 'enrich') &&
-        Boolean(incomingValue.value.trim()) && (field !== null || incomingValue.value.trim() === incomingValue.value) && localValue.fingerprint === baseline.fingerprint &&
+        Boolean(incomingValue.value.trim()) && (field !== null || incomingValue.value.trim() === incomingValue.value) &&
+        localValue.fingerprint === baseline?.fingerprint &&
         // An explicitly empty row is kept for review, even when it matches the baseline.
         localValue.kind !== 'empty';
       actions.push({
-        id: actions.length, entryId: String(ancestor.id), title: l.title, field,
+        id: actions.length, entryId: String(anchor.id), title: l.title, field,
         label: field === null ? 'Intitulé' : labels.get(field),
         kind: automatic ? 'automatic' : 'conflict',
-        local: localValue.value, incoming: incomingValue.value, reference: baseline.value
+        local: localValue.value, incoming: incomingValue.value, reference: baseline?.value
       });
     };
-    add(null, titleValue(l.title), titleValue(r.title), titleValue(ancestor.title));
+    add(null, titleValue(l.title), titleValue(r.title), reference ? titleValue(anchor.title) : null);
     for (const key of new Set([...l.fields.keys(), ...r.fields.keys()])) {
       if (!labels.has(key)) continue;
-      add(key, textValue(l.fields.get(key), json), textValue(r.fields.get(key), json), textValue(ancestor.fields.get(key), json));
+      add(key, textValue(l.fields.get(key), json), textValue(r.fields.get(key), json),
+        reference ? textValue(anchor.fields.get(key), json) : null);
+    }
+    const proposed = actions.slice(first).filter(action => action.kind === 'automatic');
+    if (proposed.length) {
+      const metadata = db => JSON.stringify([getDictionarySources(db, dictionary, anchor.id), getOutgoingRelations(db, dictionary, anchor.id)]);
+      const originalMetadata = metadata(reference);
+      if (metadata(local) !== originalMetadata || metadata(incoming) !== originalMetadata) {
+        for (const action of proposed) {
+          action.kind = 'conflict';
+          action.associationsDiffer = true;
+        }
+      }
     }
   }
-  progress(examined, validations[2].entryCount);
-  return { actions, preserved, unsupported };
+  progress(examined, total);
+  const {additions, blocked} = planPersonalAdditions(local, incoming, dictionary,
+    new Set(validations[0].tables), new Set(validations[1].tables));
+  return { actions, preserved, unsupported, verifiedReference: Boolean(reference), additions, blocked };
 }
 
-export function resolveTextMerge(plan, selections, acceptCompatible) {
+export function resolveTextMerge(plan, selections, acceptCompatible, { additions = [], additionsOnly = false } = {}) {
   const choices = new Map(selections.map(({id, choice, value}) => [id, { choice, value }]));
   const writes = [];
-  let deferred = 0;
+  let deferred = additionsOnly ? plan.actions.length : 0;
   let kept = 0;
-  for (const action of plan.actions) {
+  for (const action of additionsOnly ? [] : plan.actions) {
     const selected = choices.get(action.id) ?? {choice: action.kind === 'automatic' && acceptCompatible ? 'incoming' : 'defer'};
     if (selected.choice === 'defer') { deferred++; continue; }
     if (selected.choice === 'local') { kept++; continue; }
@@ -95,7 +118,10 @@ export function resolveTextMerge(plan, selections, acceptCompatible) {
     if (typeof value !== 'string' || (action.field === null && !value.trim())) throw new Error('Une valeur sélectionnée est invalide.');
     if (value !== action.local) writes.push({ ...action, value });
   }
-  return { writes, deferred, kept };
+  const accepted = new Set(additions);
+  const creations = plan.additions.filter(entry => accepted.has(entry.uuid));
+  return { writes, deferred, kept, creations, refused: plan.additions.length - creations.length,
+    blocked: plan.blocked, mode: additionsOnly ? 'additions-only' : 'text-and-personal-entries' };
 }
 
 export function applyTextMerge(db, dictionary, selection, audit, checkRevision = () => {}) {
@@ -107,10 +133,21 @@ export function applyTextMerge(db, dictionary, selection, audit, checkRevision =
       if (patch.field === null) editEntryTitle(db, dictionary, patch.entryId, patch.value, options);
       else editFieldValue(db, dictionary, patch.entryId, patch.field, patch.value, options);
     }
+    for (const entry of selection.creations ?? []) {
+      createPersonalEntry(db, dictionary, entry.title, entry.values, entry.sources, entry.relations, {
+        identity: {id: entry.id, uuid: entry.uuid}, inTransaction: true
+      });
+    }
     const result = {
       fields: selection.writes.filter(patch => patch.field !== null).length,
       titles: selection.writes.filter(patch => patch.field === null).length,
       deferred: selection.deferred,
+      created: selection.creations?.length ?? 0,
+      sourcesAdded: (selection.creations ?? []).reduce((count, entry) => count + entry.sources.length, 0),
+      relationsAdded: (selection.creations ?? []).reduce((count, entry) => count + entry.relations.length, 0),
+      mode: selection.mode ?? 'text-and-personal-entries',
+      refused: selection.refused ?? 0,
+      blocked: selection.blocked ?? 0,
       kept: selection.kept
     };
     db.exec(`CREATE TABLE IF NOT EXISTS climat_merge_history

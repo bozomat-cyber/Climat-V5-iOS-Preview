@@ -802,7 +802,7 @@ function renderMergeHistory(dictionaryId) {
           stats.titles + ' intitulé(s), ' + stats.fields + ' rubrique(s)'),
           el('p', 'merge-value', 'SHA-256 sauvegarde · ' + row.backup_sha256),
           el('p', 'merge-value', 'SHA-256 import · ' + row.incoming_sha256),
-          el('p', 'merge-value', 'SHA-256 référence · ' + row.origin_sha256),
+          el('p', 'merge-value', 'SHA-256 référence · ' + (row.origin_sha256 || 'indisponible')),
           el('p', '', stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'));
         body.append(item);
       }
@@ -1231,7 +1231,7 @@ function chooseLocalSQLite(onFile, { compressed = false } = {}) {
   input.click();
 }
 
-function mergeActionList(actions, selections) {
+function mergeActionList(actions, selections, verifiedReference) {
   const wrapper = el('div');
   const list = el('div');
   const pageSize = 25;
@@ -1244,7 +1244,10 @@ function mergeActionList(actions, selections) {
     for (const action of actions.slice(page * pageSize, (page + 1) * pageSize)) {
       const row = el('details', 'pocket-panel');
       row.append(el('summary', '', action.title + ' · ' + action.label));
-      for (const [label, value] of [['Votre version', action.local], ['Version importée', action.incoming], ['Référence officielle', action.reference]]) {
+      if (action.associationsDiffer) row.append(el('p', 'pocket-muted', 'Les sources ou relations diffèrent. Le choix applique uniquement le texte.'));
+      const versions = [['Votre version', action.local], ['Version importée', action.incoming]];
+      if (verifiedReference) versions.push(['Référence officielle', action.reference]);
+      for (const [label, value] of versions) {
         const text = value === undefined ? 'Valeur absente' : value === null ? 'Valeur NULL' : value === '' ? 'Texte vide' : value;
         row.append(el('h3', '', label), el('p', 'merge-value', text));
       }
@@ -1301,27 +1304,87 @@ async function clearMergeBackup() {
 
 let temporaryMergeBackup;
 
+function renderPersonalAdditions(entries, accepted) {
+  const panel = el('details', 'pocket-panel');
+  panel.append(el('summary', '', 'Nouvelles fiches personnelles · ' + entries.length));
+  const selectAll = el('button', 'pocket-secondary', 'Tout sélectionner');
+  const deselectAll = el('button', 'pocket-secondary', 'Tout désélectionner');
+  selectAll.type = deselectAll.type = 'button';
+  panel.append(selectAll, deselectAll);
+  const checkboxes = [];
+  for (const entry of entries) {
+    const row = el('details', 'pocket-panel');
+    row.append(el('summary', '', entry.title + ' · ' + entry.id));
+    const label = el('label');
+    const checkbox = el('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = true;
+    label.append(checkbox, document.createTextNode(' Ajouter cette fiche'));
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) accepted.add(entry.uuid);
+      else accepted.delete(entry.uuid);
+    });
+    checkboxes.push({checkbox, uuid:entry.uuid});
+    row.append(label);
+    row.addEventListener('toggle', () => {
+      if (!row.open || row.dataset.loaded) return;
+      row.dataset.loaded = 'true';
+      for (const [field, content] of Object.entries(entry.values)) {
+        row.append(el('h3', '', field), el('p', 'merge-value', content));
+      }
+      for (const source of entry.sources) row.append(el('p', 'merge-value', 'Source · ' + source.name));
+      for (const relation of entry.relations) {
+        row.append(el('p', 'merge-value', 'Relation · ' + labelFor(relation.targetDictionary) + ' · ' + relation.targetId + ' · ' + relation.type));
+      }
+    });
+    panel.append(row);
+  }
+  const select = checked => {
+    for (const {checkbox, uuid} of checkboxes) {
+      checkbox.checked = checked;
+      if (checked) accepted.add(uuid);
+      else accepted.delete(uuid);
+    }
+  };
+  selectAll.addEventListener('click', () => select(true));
+  deselectAll.addEventListener('click', () => select(false));
+  return panel;
+}
+
 function renderTextMerge(panel, dictionaryId, plan) {
   const selections = new Map();
+  const accepted = new Set(plan.additions.map(entry => entry.uuid));
   const result = el('section', 'pocket-panel');
   const compatible = plan.actions.filter(action => action.kind === 'automatic');
   const conflicts = plan.actions.filter(action => action.kind === 'conflict');
-  result.append(el('h2', '', 'Fusion des intitulés et rubriques'),
+  result.append(el('h2', '', 'Fusion des textes et ajouts personnels'),
     el('p', '', compatible.length + ' changement(s) compatible(s) · ' + conflicts.length + ' arbitrage(s) · ' +
-      plan.preserved + ' changement(s) local(aux) préservé(s) · ' + plan.unsupported + ' élément(s) hors du format texte.'));
+      plan.preserved + ' changement(s) local(aux) préservé(s) · ' + plan.unsupported + ' élément(s) hors du format texte.'),
+    el('p', '', plan.additions.length + ' nouvelle(s) fiche(s) personnelle(s) compatible(s) · ' +
+      plan.blocked + ' fiche(s) personnelle(s) à vérifier dans l’aperçu.'));
   panel.append(result);
-  if (!plan.actions.length) return;
+  if (!plan.actions.length && !plan.additions.length) return;
+  const additionsOnly = el('input');
+  additionsOnly.type = 'checkbox';
+  if (plan.additions.length) {
+    const mode = el('label', 'pocket-muted');
+    mode.append(additionsOnly, document.createTextNode(' Ajout uniquement'));
+    result.append(mode, renderPersonalAdditions(plan.additions, accepted));
+  }
+  const textControls = el('div');
+  result.append(textControls);
+  additionsOnly.addEventListener('change', () => { textControls.hidden = additionsOnly.checked; });
   const bulk = el('label', 'pocket-muted');
   const accept = el('input');
   accept.type = 'checkbox';
   accept.checked = true;
   bulk.append(accept, document.createTextNode(' Accepter les changements compatibles'));
-  result.append(bulk);
+  if (compatible.length) textControls.append(bulk);
   for (const [label, actions] of [['Arbitrages', conflicts], ['Changements compatibles', compatible]]) {
     if (!actions.length) continue;
     const details = el('details', 'pocket-panel');
-    details.append(el('summary', '', label), mergeActionList(actions, selections));
-    result.append(details);
+    details.append(el('summary', '', label), mergeActionList(actions, selections, plan.verifiedReference));
+    textControls.append(details);
   }
   const controls = el('div', 'entry-actions');
   const prepare = el('button', 'pocket-secondary', 'Préparer la sauvegarde préalable');
@@ -1348,16 +1411,17 @@ function renderTextMerge(panel, dictionaryId, plan) {
     const apply = el('button', 'pocket-primary', 'Choisir la sauvegarde et appliquer la fusion');
     apply.type = 'button';
     apply.addEventListener('click', () => chooseLocalSQLite(backup => handle(async () => {
-      if (!confirm('Appliquer les choix de fusion aux intitulés et rubriques de ' + labelFor(dictionaryId) + ' ?')) return;
+      if (!confirm('Appliquer les choix de fusion au dictionnaire ' + labelFor(dictionaryId) + ' ?')) return;
       const stats = await rpc('commitTextMerge', {
-        token: plan.token, backup, selections: [...selections.values()], acceptCompatible: accept.checked
+        token: plan.token, backup, selections: [...selections.values()], acceptCompatible: accept.checked,
+        additions: [...accepted], additionsOnly: additionsOnly.checked
       }, comparisonProgress);
       let warning = '';
       try { await markDictionaryModified(dictionaryId); }
       catch (error) { warning = ' · Registre local à actualiser · ' + error.message; }
       await clearMergeBackup();
       result.replaceChildren(el('h2', '', 'Fusion enregistrée'),
-        el('p', '', stats.titles + ' intitulé(s) · ' + stats.fields + ' rubrique(s) · ' +
+        el('p', '', stats.created + ' fiche(s) ajoutée(s) · ' + stats.titles + ' intitulé(s) · ' + stats.fields + ' rubrique(s) · ' +
           stats.kept + ' choix local(aux) · ' + stats.deferred + ' décision(s) reportée(s).'));
       const report = el('button', 'pocket-secondary', 'Exporter le rapport');
       report.type = 'button';
@@ -1403,22 +1467,26 @@ $('#comparison-file').addEventListener('change', async () => {
       } catch (error) { statusMessage(message, error.message, true); }
     });
     const merge = el('button', 'pocket-secondary', 'Préparer une fusion avec la référence officielle');
-    merge.type = 'button';
-    merge.addEventListener('click', () => chooseLocalSQLite(async reference => {
+    const manual = el('button', 'pocket-secondary', 'Arbitrer des textes sans référence');
+    merge.type = manual.type = 'button';
+    const prepareMerge = async reference => {
       if (comparisonBusy || installationBusy || exportBusy) return;
       comparisonBusy = true;
       try {
         statusMessage(message, 'Vérification de la référence et de la filiation déclarée…');
         const plan = await rpc('prepareTextMerge', {dictionaryId, file, reference}, comparisonProgress);
         merge.remove();
+        manual.remove();
         renderTextMerge(panel, dictionaryId, plan);
-        statusMessage(message, 'Plan de fusion prêt. Les nouvelles fiches, sources et relations restent visibles dans l’aperçu.');
+        statusMessage(message, 'Plan de fusion prêt. Les différences de sources et relations existantes restent visibles dans l’aperçu.');
       } catch (error) { statusMessage(message, error.message, true); }
       finally { comparisonBusy = false; }
-    }, {compressed: true}));
+    };
+    merge.addEventListener('click', () => chooseLocalSQLite(prepareMerge, {compressed: true}));
+    manual.addEventListener('click', () => void prepareMerge(null));
     panel.append(el('h2', '', 'Comparaison · ' + labelFor(dictionaryId)),
       el('p', 'pocket-muted', 'Une fiche peut figurer dans plusieurs catégories. Pour fusionner des textes, sélectionnez ensuite la distribution officielle d’origine au format SQLite ou Zstandard.'),
-      close, merge);
+      close, merge, manual);
     for (const [category, label] of Object.entries(comparisonLabels)) {
       const count = report.counts[category] || 0;
       const summary = label + ' · ' + count.toLocaleString('fr-FR');

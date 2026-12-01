@@ -216,6 +216,8 @@ function insertField(db, dictionary, entryId, field, content) {
   }
 }
 
+export const isPersonalUuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+
 function insertPersonalSources(db, dictionary, entryId, sources) {
   if (!sources.length) return;
   db.exec(`CREATE TABLE IF NOT EXISTS climat_personal_sources (
@@ -229,7 +231,7 @@ function insertPersonalSources(db, dictionary, entryId, sources) {
   );
   CREATE INDEX IF NOT EXISTS climat_personal_sources_entry ON climat_personal_sources(entry_id)`);
   for (const source of sources) {
-    const uuid = crypto.randomUUID();
+    const uuid = source.uuid ?? crypto.randomUUID();
     runPrepared(db, 'INSERT INTO climat_personal_sources VALUES(?,?,?,?,?,?,?)',
       [uuid, entryId, source.fieldKey || null, source.name, source.url || null, source.reference || null, source.excerpt || null]);
     recordUserEdit(db, dictionary, entryId, '__source__', null, { uuid, ...source });
@@ -254,7 +256,7 @@ function insertPersonalRelations(db, dictionary, entryId, relations) {
   }
 }
 
-export function createPersonalEntry(db, dictionary, title, values = {}, sources = [], relations = []) {
+export function createPersonalEntry(db, dictionary, title, values = {}, sources = [], relations = [], { identity, inTransaction = false } = {}) {
   const next = String(title ?? '').trim();
   if (!next) throw new Error('L’intitulé ne peut pas être vide.');
   const definitions = getEntryFields(db, dictionary);
@@ -268,14 +270,20 @@ export function createPersonalEntry(db, dictionary, title, values = {}, sources 
     if (source.url && !/^https?:\/\//i.test(source.url)) throw new Error('L’URL de la source doit commencer par https:// ou http://.');
   }
   const code = DICTIONARY_CODE[dictionary.id] || dictionary.id;
-  const uuid = crypto.randomUUID();
-  let entryId;
-  db.transaction(() => {
-    do {
+  const uuid = identity?.uuid ?? crypto.randomUUID();
+  let entryId = identity?.id;
+  if (identity && (!Number.isSafeInteger(entryId) || entryId < 2 ** 52 || !isPersonalUuid(uuid))) {
+    throw new Error('Identité de fiche personnelle invalide.');
+  }
+  writeEdit(db, inTransaction, () => {
+    if (identity && db.selectValue('SELECT 1 FROM entries WHERE id=?', [entryId])) {
+      throw new Error('Identifiant de fiche déjà présent.');
+    }
+    while (!entryId || (!identity && db.selectValue('SELECT 1 FROM entries WHERE id=?', [entryId]))) {
       const entropy = crypto.getRandomValues(new Uint32Array(2));
       // Reserve the upper half of the 53-bit safe integer range on both platforms.
       entryId = 2 ** 52 + (entropy[0] & 0xFFFFF) * 2 ** 32 + entropy[1];
-    } while (db.selectValue('SELECT 1 FROM entries WHERE id=?', [entryId]));
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS climat_personal_entries (
       entry_id INTEGER PRIMARY KEY REFERENCES entries(id),
       uuid TEXT UNIQUE NOT NULL
