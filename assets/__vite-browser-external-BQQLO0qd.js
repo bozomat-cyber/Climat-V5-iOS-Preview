@@ -1,0 +1,1 @@
+import{t as e}from"./multibase.worker-Cx84qb5K.js";var t=/* @__PURE__ */ e(((e,t)=>{t.exports={}}));export default t();
