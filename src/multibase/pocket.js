@@ -130,10 +130,18 @@ function resultButton(row, onClick) {
   button.addEventListener('click', onClick);
   return button;
 }
+const dictionaryIconShapes = {
+  anatomie: '<path d="M12 3a8 8 0 0 0-4 14.9V21h8v-3.1A8 8 0 0 0 12 3Z M10 18v3m4-3v3"/><circle cx="9" cy="11" r="1.5"/><circle cx="15" cy="11" r="1.5"/><path d="M11 15h2"/>',
+  pathologies: '<path d="m15 3 6 6m-3-3-3 3m-2-2 4 4-7 7H6v-4l7-7ZM6 18l-3 3m6-10 2 2m1-5 2 2"/>',
+  conflits: '<path d="m12 2 2.3 5.8 5-2.6-1.6 5.4 4.3 2.2-5.3 1.8.8 5.5-4.9-3L9 22l-.8-5.2-5.7.7 3.4-4.2L2 9.5l5.8-.5.9-5.5 2.3 4.2L12 2Z"/>',
+  prenoms: '<circle cx="12" cy="7" r="3.5"/><path d="M4.5 21v-2a7.5 7.5 0 0 1 15 0v2Z"/>',
+  manifestes: '<path d="m5 10 2-5h10l2 5m-15 0h16l1 3v5H3v-5l1-3Zm1 8v2m14-2v2M6 14h2m8 0h2"/>'
+};
+
 const homeSections = new Map([
-  ['anatomie', '◇'], ['pathologies', '✚'], ['conflits', '⇄'], ['emotions', '♡'],
-  ['memoires-transgenerationnelles', '⌘'], ['prenoms', 'Aa'], ['lettres', '✉'],
-  ['resolutions', '✓'], ['manifestes', '✧']
+  ['anatomie', ''], ['pathologies', ''], ['conflits', ''], ['emotions', '♡'],
+  ['memoires-transgenerationnelles', '⌘'], ['prenoms', ''], ['lettres', 'Abc'],
+  ['resolutions', '✓'], ['manifestes', '']
 ]);
 
 function renderDictionarySections() {
@@ -146,6 +154,9 @@ function renderDictionarySections() {
     const button = el('button', 'dictionary-section');
     button.type = 'button';
     const icon = el('span', 'dictionary-section-icon', glyph);
+    const shape = dictionaryIconShapes[id];
+    if (shape) icon.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" focusable="false">' + shape + '</svg>';
+    if (id === 'lettres') icon.classList.add('dictionary-section-icon-letters');
     const arrow = el('span', 'result-arrow', '›');
     icon.setAttribute('aria-hidden', 'true');
     arrow.setAttribute('aria-hidden', 'true');
@@ -1764,7 +1775,7 @@ async function init() {
   refreshButton.type = 'button';
   refreshButton.addEventListener('click', () => void reloadNewVersion(refreshButton));
   $('#storage-estimate').before(refreshButton);
-  $('#version-label').textContent = 'CliMat V5 iOS · 5.0.0-preview.5 · ' + __CLIMAT_BUILD_COMMIT__;
+  $('#version-label').textContent = 'CliMat V5 iOS · 5.0.0-preview.6 · ' + __CLIMAT_BUILD_COMMIT__;
   $('#offline-label').textContent = navigator.onLine ? 'En ligne' : 'Hors ligne';
   window.addEventListener('online', () => { $('#offline-label').textContent = 'En ligne'; });
   window.addEventListener('offline', () => { $('#offline-label').textContent = 'Hors ligne'; });
